@@ -25,7 +25,7 @@ jobs:
                   targetSdk = 35
                   // Grows with every GitHub build, so a new APK installs over the old one.
                   versionCode = 100 + (System.getenv("GITHUB_RUN_NUMBER")?.toInt() ?: 0)
-                  versionName = "0.5"
+                  versionName = "0.6"
               }
               signingConfigs {
                   create("fixed") {
@@ -70,6 +70,7 @@ jobs:
               <uses-feature android:name="android.software.leanback" android:required="false" />
               <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
               <application
+                  android:allowBackup="false"
                   android:label="TV File Manager"
                   android:icon="@drawable/icon"
                   android:banner="@drawable/banner"
@@ -98,57 +99,197 @@ jobs:
           cat > 'app/src/main/java/com/example/tvfm/AnalysisActivity.kt' <<'TVFM_EOF'
           package com.example.tvfm
 
+          import android.app.AlertDialog
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.RectF
+          import android.graphics.Typeface
           import android.os.Bundle
           import android.os.Environment
           import android.os.StatFs
+          import android.view.Gravity
+          import android.view.View
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
           import java.io.File
           import kotlin.concurrent.thread
 
-          class AnalysisActivity : BaseActivity() {
-              private fun category(ext: String) = when (ext) {
-                  in VIDEO -> "Videos"
-                  in AUDIO -> "Audio"
-                  in IMAGE -> "Images"
-                  "apk" -> "APK files"
-                  in TEXT, "pdf", "doc", "docx" -> "Documents"
-                  else -> "Other"
+          /** Ring chart. Each segment is a share (0..1) of the whole storage. */
+          private class DonutView(context: Context, private val center: String) : View(context) {
+              private var segments: List<Pair<Float, Int>> = emptyList()
+              private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+              private val words = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+              private val area = RectF()
+
+              fun set(list: List<Pair<Float, Int>>) {
+                  segments = list
+                  invalidate()
               }
+
+              override fun onDraw(canvas: Canvas) {
+                  val side = minOf(width, height).toFloat()
+                  val thick = side * 0.12f
+                  ring.strokeWidth = thick
+                  area.set((width - side + thick) / 2, (height - side + thick) / 2, (width + side - thick) / 2, (height + side - thick) / 2)
+                  ring.color = CARD
+                  canvas.drawArc(area, 0f, 360f, false, ring)
+                  var start = -90f
+                  for ((share, color) in segments) {
+                      ring.color = color
+                      canvas.drawArc(area, start, share * 360f, false, ring)
+                      start += share * 360f
+                  }
+                  words.color = WHITE
+                  words.typeface = Typeface.DEFAULT_BOLD
+                  words.textSize = side * 0.2f
+                  canvas.drawText(center, width / 2f, height / 2f + side * 0.03f, words)
+                  words.color = MUTED
+                  words.typeface = Typeface.DEFAULT
+                  words.textSize = side * 0.085f
+                  canvas.drawText("used", width / 2f, height / 2f + side * 0.16f, words)
+              }
+          }
+
+          private class Kind(val name: String, val color: String, val extensions: Set<String>)
+
+          private val KINDS = listOf(
+              Kind("Videos", "#4F9DFF", VIDEO),
+              Kind("Images", "#B38CFF", IMAGE),
+              Kind("Audio", "#3DD6A3", AUDIO),
+              Kind("Documents", "#FFD166", TEXT + setOf("pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx")),
+              Kind("APK files", "#FF7A8A", setOf("apk")),
+              Kind("Other files", "#FF9F45", emptySet()),
+          )
+
+          class AnalysisActivity : BaseActivity() {
+              private lateinit var donut: DonutView
+              private lateinit var legend: LinearLayout
+              private lateinit var heading: android.widget.TextView
+              private lateinit var adapter: RowAdapter
+              private var largest: MutableList<File> = mutableListOf()
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   val storage = Environment.getExternalStorageDirectory()
                   val stat = StatFs(storage.path)
-                  val used = stat.totalBytes - stat.availableBytes
-                  val root = page("Storage", "${size(used)} used of ${size(stat.totalBytes)}  ·  ${size(stat.availableBytes)} free")
-                  root.progressBar().progress = (used * 1000 / maxOf(stat.totalBytes, 1L)).toInt()
-                  val status = root.label("Scanning…", 13f, MUTED)
-                  val (view, adapter) = root.list()
+                  val total = maxOf(stat.totalBytes, 1L)
+                  val free = stat.availableBytes
+                  val used = total - free
+                  val wide = resources.configuration.screenWidthDp >= 720
+
+                  donut = DonutView(this, "${used * 100 / total}%")
+                  donut.set(listOf(used.toFloat() / total to ACCENT))
+                  legend = vertical()
+
+                  // Summary card: chart and what the colours mean.
+                  val summary = vertical()
+                  summary.background = box(PANEL, 16)
+                  summary.setPadding(dp(16), dp(14), dp(16), dp(14))
+                  summary.label("${size(free)} free of ${size(total)}", 16f, WHITE, true)
+                  if (wide) {
+                      summary.addView(donut, LinearLayout.LayoutParams(MATCH, dp(170)).apply { setMargins(0, dp(8), 0, dp(8)) })
+                      summary.addView(legend)
+                  } else {
+                      val line = LinearLayout(this)
+                      line.gravity = Gravity.CENTER_VERTICAL
+                      line.addView(donut, LinearLayout.LayoutParams(dp(120), dp(120)).apply { rightMargin = dp(14) })
+                      line.addView(legend, LinearLayout.LayoutParams(0, WRAP, 1f))
+                      summary.addView(line)
+                  }
+
+                  val files = vertical()
+                  heading = files.label("Scanning…", 16f, WHITE, true)
+                  files.label("Press OK on a file to play or delete it.", 12f, MUTED)
+                  val (view, rows) = files.list()
+                  adapter = rows
+                  view.setOnItemClickListener { _, _, position, _ -> largest.getOrNull(position)?.let { options(it) } }
+
+                  val root = page("Storage analysis")
+                  if (wide) {
+                      val columns = LinearLayout(this)
+                      val side = ScrollView(this).apply { isFocusable = false; addView(summary) }
+                      columns.addView(side, LinearLayout.LayoutParams(dp(300), MATCH).apply { rightMargin = dp(20) })
+                      columns.addView(files, LinearLayout.LayoutParams(0, MATCH, 1f))
+                      root.addView(columns, LinearLayout.LayoutParams(MATCH, 0, 1f))
+                  } else {
+                      root.addView(summary, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) })
+                      root.addView(files, LinearLayout.LayoutParams(MATCH, 0, 1f))
+                  }
                   show(root)
                   view.requestFocus()
+                  scan(storage, total, used, free)
+              }
 
-                  thread {
-                      val totals = HashMap<String, Long>()
-                      var largest = ArrayList<Pair<Long, File>>()
-                      for (f in storage.walkTopDown()) {
-                          if (isDestroyed) return@thread
-                          if (!f.isFile) continue
-                          val bytes = f.length()
-                          val key = category(f.extension.lowercase())
-                          totals[key] = (totals[key] ?: 0L) + bytes
-                          largest.add(bytes to f)
-                          if (largest.size > 200) largest = ArrayList(largest.sortedByDescending { it.first }.take(20))
-                      }
-                      val all = maxOf(totals.values.sum(), 1L)
-                      val rows = totals.toList().sortedByDescending { it.second }.map {
-                          Row(it.first, size(it.second), R.drawable.ic_folder, FOLDER, bar = (it.second * 1000 / all).toInt())
-                      } + Row("Largest files") + largest.sortedByDescending { it.first }.take(20).map {
-                          Row(it.second.name, "${size(it.first)}  ·  ${it.second.parent}", R.drawable.ic_file)
-                      }
-                      ui {
-                          status.text = "Scan complete"
-                          adapter.set(rows)
-                      }
+              private fun scan(storage: File, total: Long, used: Long, free: Long) = thread {
+                  val totals = LongArray(KINDS.size)
+                  var top = ArrayList<Pair<Long, File>>()
+                  for (f in storage.walkTopDown()) {
+                      if (isDestroyed) return@thread
+                      if (!f.isFile) continue
+                      val bytes = f.length()
+                      val ext = f.extension.lowercase()
+                      val found = KINDS.indexOfFirst { ext in it.extensions }
+                      totals[if (found >= 0) found else KINDS.lastIndex] += bytes
+                      top.add(bytes to f)
+                      if (top.size > 200) top = ArrayList(top.sortedByDescending { it.first }.take(30))
                   }
+                  val biggest = top.sortedByDescending { it.first }.take(30).map { it.second }
+                  val system = maxOf(used - totals.sum(), 0L) // apps and system files cannot be read
+
+                  ui {
+                      val parts = KINDS.indices.map { Triple(KINDS[it].name, Color.parseColor(KINDS[it].color), totals[it]) } +
+                          Triple("Apps & system", Color.parseColor("#6B7A90"), system)
+                      donut.set(parts.map { it.third.toFloat() / total to it.second })
+                      legend.removeAllViews()
+                      for ((name, color, bytes) in parts) legendLine(name, color, bytes)
+                      legendLine("Free", CARD, free)
+                      largest = biggest.toMutableList()
+                      showLargest()
+                  }
+              }
+
+              private fun legendLine(name: String, color: Int, bytes: Long) {
+                  val line = LinearLayout(this)
+                  line.gravity = Gravity.CENTER_VERTICAL
+                  line.setPadding(0, dp(2), 0, dp(2))
+                  val dot = View(this)
+                  dot.background = box(color, 5)
+                  line.addView(dot, LinearLayout.LayoutParams(dp(10), dp(10)).apply { rightMargin = dp(8) })
+                  line.addView(text(name, 13f), LinearLayout.LayoutParams(0, WRAP, 1f))
+                  line.addView(text(size(bytes), 13f, MUTED))
+                  legend.addView(line)
+              }
+
+              private fun showLargest() {
+                  heading.text = if (largest.isEmpty()) "No files found" else "Largest files"
+                  adapter.set(largest.map {
+                      val video = it.extension.lowercase() in VIDEO
+                      Row(it.name, "${size(it.length())}  ·  ${it.parent}",
+                          if (video) R.drawable.ic_video else R.drawable.ic_file, if (video) ACCENT else MUTED)
+                  })
+              }
+
+              private fun options(f: File) {
+                  val ext = f.extension.lowercase()
+                  val actions = ArrayList<Pair<String, () -> Unit>>()
+                  if (ext in VIDEO || ext in AUDIO) actions.add("Play" to {
+                      startActivity(Intent(this, PlayerActivity::class.java).putExtra("path", f.absolutePath))
+                  })
+                  actions.add("Delete" to {
+                      confirm("Delete?", "${f.name}\n${size(f.length())}") {
+                          if (f.delete()) {
+                              largest.remove(f)
+                              showLargest()
+                              toast("Deleted")
+                          } else toast("Could not delete")
+                      }
+                  })
+                  AlertDialog.Builder(this).setTitle(f.name)
+                      .setItems(actions.map { it.first }.toTypedArray()) { _, which -> actions[which].second() }
+                      .show()
               }
           }
           TVFM_EOF
@@ -274,20 +415,28 @@ jobs:
                       InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
                   val port = field("Port", saved.getString("port", "2121").orEmpty(), InputType.TYPE_CLASS_NUMBER)
                   val user = field("User (empty if none)", saved.getString("user", "").orEmpty())
-                  val password = field("Password", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
-                  form.button("Connect", primary = true) {
+                  val password = field("Password", saved.getString("password", "").orEmpty(), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+                  val connectButton = form.button("Connect", primary = true) {
                       val address = host.text.toString().trim().removePrefix("ftp://").trimEnd('/')
                       val ip = address.substringBefore(':')
                       val number = address.substringAfter(':', port.text.toString()).toIntOrNull()
                       if (ip.isEmpty() || number == null || number !in 1..65535) toast("Check the address and port")
                       else {
                           saved.edit().putString("host", ip).putString("port", number.toString())
-                              .putString("user", user.text.toString()).apply()
+                              .putString("user", user.text.toString())
+                              .putString("password", password.text.toString()).apply()
                           connect(FtpLogin(ip, number, user.text.toString(), password.text.toString()))
+                      }
+                  }
+                  if (saved.contains("host")) {
+                      form.button("Forget saved login") {
+                          saved.edit().clear().apply()
+                          showForm()
                       }
                   }
                   status = root.label(message, 14f, MUTED)
                   show(ScrollView(this).apply { addView(root) })
+                  if (saved.contains("host")) connectButton.requestFocus() // one press to reconnect
               }
 
               private fun connect(target: FtpLogin) {
@@ -1742,6 +1891,15 @@ jobs:
                   .show()
           }
           TVFM_EOF
+      - name: Write app/src/main/res/drawable-anydpi-v26/icon.xml
+        run: |
+          mkdir -p "$(dirname 'app/src/main/res/drawable-anydpi-v26/icon.xml')"
+          cat > 'app/src/main/res/drawable-anydpi-v26/icon.xml' <<'TVFM_EOF'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/icon_background" />
+              <foreground android:drawable="@drawable/icon_front" />
+          </adaptive-icon>
+          TVFM_EOF
       - name: Write app/src/main/res/drawable/banner.xml
         run: |
           mkdir -p "$(dirname 'app/src/main/res/drawable/banner.xml')"
@@ -1749,9 +1907,15 @@ jobs:
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="320dp" android:height="180dp"
               android:viewportWidth="320" android:viewportHeight="180">
-              <path android:fillColor="#16202E" android:pathData="M0,0h320v180H0z" />
-              <path android:fillColor="#FFB547" android:pathData="M100,50h45l14,16h61v66H100z" />
-              <path android:fillColor="#4F9DFF" android:pathData="M100,140h120v6H100z" />
+              <path android:fillColor="#2563D9" android:pathData="M0,0h320v180H0z" />
+              <group android:scaleX="1.7" android:scaleY="1.7" android:translateX="-21" android:translateY="-2">
+                  <path android:fillColor="#8CC0FF" android:pathData="M26,36q0,-5 5,-5h15q3,0 5,2l5,6h21q5,0 5,5v6H26z" />
+                  <path android:fillColor="#FFB020" android:pathData="M26,45h56v28q0,5 -5,5H31q-5,0 -5,-5z" />
+                  <path android:fillColor="#FFC83D" android:pathData="M26,45h56v5H26z" />
+                  <path android:fillColor="#FFFFFF" android:pathData="M47,53.5q0,-3 2.6,-1.5l15,8.7q2.4,1.5 0,3l-15,8.7q-2.6,1.5 -2.6,-1.5z" />
+              </group>
+              <path android:fillColor="#FFFFFF" android:pathData="M157.6 64.9V69H149V73.5H155.4V77.5H149V86H143.9V64.9ZM159.8 64.8Q159.8 63.6 160.6 62.8Q161.5 62 162.8 62Q164.2 62 165 62.8Q165.9 63.6 165.9 64.8Q165.9 65.9 165 66.7Q164.2 67.5 162.8 67.5Q161.5 67.5 160.6 66.7Q159.8 65.9 159.8 64.8ZM165.4 69.3V86H160.3V69.3ZM174.2 63.8V86H169.1V63.8ZM193.7 78.9H182Q182.2 80.4 183.1 81.2Q183.9 82.1 185.2 82.1Q187.1 82.1 187.9 80.5H193.4Q192.9 82.1 191.8 83.4Q190.7 84.7 189.1 85.5Q187.4 86.2 185.4 86.2Q182.9 86.2 181 85.2Q179.1 84.1 178 82.2Q176.9 80.2 176.9 77.6Q176.9 75 178 73.1Q179.1 71.1 181 70.1Q182.9 69 185.4 69Q187.8 69 189.7 70Q191.6 71.1 192.7 73Q193.8 74.8 193.8 77.4Q193.8 78.1 193.7 78.9ZM188.5 76Q188.5 74.7 187.6 73.9Q186.7 73.1 185.3 73.1Q184.1 73.1 183.2 73.9Q182.3 74.6 182.1 76Z" />
+              <path android:fillColor="#CFE1FF" android:pathData="M167.7 98.9V120H162.6V107.4L157.9 120H153.7L149 107.3V120H143.9V98.9H149.9L155.8 113.5L161.7 98.9ZM177.8 103Q179.5 103 180.9 103.7Q182.2 104.5 182.9 105.6V103.3H188V120H182.9V117.6Q182.2 118.8 180.8 119.5Q179.5 120.2 177.7 120.2Q175.7 120.2 174 119.2Q172.3 118.1 171.4 116.1Q170.4 114.2 170.4 111.6Q170.4 109 171.4 107.1Q172.3 105.1 174 104.1Q175.7 103 177.8 103ZM179.3 107.5Q177.7 107.5 176.7 108.6Q175.6 109.7 175.6 111.6Q175.6 113.5 176.7 114.6Q177.7 115.8 179.3 115.8Q180.8 115.8 181.9 114.7Q182.9 113.5 182.9 111.6Q182.9 109.7 181.9 108.6Q180.8 107.5 179.3 107.5ZM208.4 110.2V120H203.3V110.9Q203.3 109.2 202.4 108.3Q201.6 107.4 200.1 107.4Q198.6 107.4 197.8 108.3Q196.9 109.2 196.9 110.9V120H191.8V103.3H196.9V105.5Q197.7 104.4 199 103.7Q200.3 103.1 202 103.1Q204.9 103.1 206.7 105Q208.4 106.9 208.4 110.2ZM218.3 103Q220.1 103 221.5 103.7Q222.8 104.5 223.5 105.6V103.3H228.6V120H223.5V117.6Q222.8 118.8 221.4 119.5Q220.1 120.2 218.3 120.2Q216.3 120.2 214.6 119.2Q212.9 118.1 211.9 116.1Q211 114.2 211 111.6Q211 109 211.9 107.1Q212.9 105.1 214.6 104.1Q216.3 103 218.3 103ZM219.8 107.5Q218.3 107.5 217.3 108.6Q216.2 109.7 216.2 111.6Q216.2 113.5 217.3 114.6Q218.3 115.8 219.8 115.8Q221.4 115.8 222.4 114.7Q223.5 113.5 223.5 111.6Q223.5 109.7 222.4 108.6Q221.4 107.5 219.8 107.5ZM243.9 105.6V103.3H249V120Q249 122.3 248.1 124.2Q247.2 126 245.3 127.1Q243.4 128.2 240.6 128.2Q236.9 128.2 234.6 126.5Q232.3 124.7 232 121.7H237Q237.3 122.7 238.2 123.3Q239.1 123.8 240.4 123.8Q242 123.8 242.9 122.9Q243.9 122 243.9 120V117.6Q243.1 118.8 241.8 119.5Q240.5 120.2 238.7 120.2Q236.7 120.2 235 119.2Q233.3 118.1 232.3 116.1Q231.3 114.2 231.3 111.6Q231.3 109 232.3 107.1Q233.3 105.1 235 104.1Q236.7 103 238.7 103Q240.5 103 241.8 103.7Q243.2 104.5 243.9 105.6ZM240.2 107.5Q238.7 107.5 237.6 108.6Q236.6 109.7 236.6 111.6Q236.6 113.5 237.6 114.6Q238.7 115.8 240.2 115.8Q241.8 115.8 242.8 114.7Q243.9 113.5 243.9 111.6Q243.9 109.7 242.8 108.6Q241.8 107.5 240.2 107.5ZM268.4 112.9H256.8Q256.9 114.4 257.8 115.2Q258.7 116.1 260 116.1Q261.9 116.1 262.7 114.5H268.1Q267.7 116.1 266.6 117.4Q265.5 118.7 263.9 119.5Q262.2 120.2 260.2 120.2Q257.7 120.2 255.8 119.2Q253.9 118.1 252.8 116.2Q251.7 114.2 251.7 111.6Q251.7 109 252.8 107.1Q253.8 105.1 255.8 104.1Q257.7 103 260.2 103Q262.6 103 264.5 104Q266.4 105.1 267.4 107Q268.5 108.8 268.5 111.4Q268.5 112.1 268.4 112.9ZM263.3 110Q263.3 108.7 262.4 107.9Q261.5 107.1 260.1 107.1Q258.8 107.1 257.9 107.9Q257.1 108.6 256.8 110ZM281.6 103.1V108.5H280.2Q278.3 108.5 277.3 109.3Q276.3 110.2 276.3 112.2V120H271.2V103.3H276.3V106Q277.2 104.7 278.6 103.9Q279.9 103.1 281.6 103.1Z" />
           </vector>
           TVFM_EOF
       - name: Write app/src/main/res/drawable/ic_add.xml
@@ -1912,10 +2076,34 @@ jobs:
           cat > 'app/src/main/res/drawable/icon.xml' <<'TVFM_EOF'
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="108dp" android:height="108dp"
-              android:viewportWidth="24" android:viewportHeight="24">
-              <path android:fillColor="#16202E" android:pathData="M2,2h20v20H2z" />
-              <path android:fillColor="#FFB547" android:pathData="M5,7h5l1.5,1.8H19V17H5z" />
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#2563D9" android:pathData="M24,0h60q24,0 24,24v60q0,24 -24,24H24q-24,0 -24,-24V24q0,-24 24,-24z" />
+              <path android:fillColor="#8CC0FF" android:pathData="M26,36q0,-5 5,-5h15q3,0 5,2l5,6h21q5,0 5,5v6H26z" />
+              <path android:fillColor="#FFB020" android:pathData="M26,45h56v28q0,5 -5,5H31q-5,0 -5,-5z" />
+              <path android:fillColor="#FFC83D" android:pathData="M26,45h56v5H26z" />
+              <path android:fillColor="#FFFFFF" android:pathData="M47,53.5q0,-3 2.6,-1.5l15,8.7q2.4,1.5 0,3l-15,8.7q-2.6,1.5 -2.6,-1.5z" />
           </vector>
+          TVFM_EOF
+      - name: Write app/src/main/res/drawable/icon_front.xml
+        run: |
+          mkdir -p "$(dirname 'app/src/main/res/drawable/icon_front.xml')"
+          cat > 'app/src/main/res/drawable/icon_front.xml' <<'TVFM_EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#8CC0FF" android:pathData="M26,36q0,-5 5,-5h15q3,0 5,2l5,6h21q5,0 5,5v6H26z" />
+              <path android:fillColor="#FFB020" android:pathData="M26,45h56v28q0,5 -5,5H31q-5,0 -5,-5z" />
+              <path android:fillColor="#FFC83D" android:pathData="M26,45h56v5H26z" />
+              <path android:fillColor="#FFFFFF" android:pathData="M47,53.5q0,-3 2.6,-1.5l15,8.7q2.4,1.5 0,3l-15,8.7q-2.6,1.5 -2.6,-1.5z" />
+          </vector>
+          TVFM_EOF
+      - name: Write app/src/main/res/values/colors.xml
+        run: |
+          mkdir -p "$(dirname 'app/src/main/res/values/colors.xml')"
+          cat > 'app/src/main/res/values/colors.xml' <<'TVFM_EOF'
+          <resources>
+              <color name="icon_background">#2563D9</color>
+          </resources>
           TVFM_EOF
       - name: Write app/src/main/res/values/theme.xml
         run: |
