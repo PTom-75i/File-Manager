@@ -25,7 +25,7 @@ jobs:
                   targetSdk = 35
                   // Grows with every GitHub build, so a new APK installs over the old one.
                   versionCode = 100 + (System.getenv("GITHUB_RUN_NUMBER")?.toInt() ?: 0)
-                  versionName = "0.3"
+                  versionName = "0.4"
               }
               signingConfigs {
                   create("fixed") {
@@ -71,10 +71,10 @@ jobs:
               <application
                   android:label="TV File Manager"
                   android:icon="@drawable/icon"
-                  android:banner="@drawable/icon"
+                  android:banner="@drawable/banner"
                   android:requestLegacyExternalStorage="true"
                   android:usesCleartextTraffic="true"
-                  android:theme="@android:style/Theme.Material.NoActionBar">
+                  android:theme="@style/AppTheme">
                   <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden|keyboard|screenLayout|smallestScreenSize|uiMode">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
@@ -97,18 +97,17 @@ jobs:
           cat > 'app/src/main/java/com/example/tvfm/AnalysisActivity.kt' <<'TVFM_EOF'
           package com.example.tvfm
 
-          import android.app.Activity
           import android.os.Bundle
           import android.os.Environment
           import android.os.StatFs
           import java.io.File
           import kotlin.concurrent.thread
 
-          class AnalysisActivity : Activity() {
+          class AnalysisActivity : BaseActivity() {
               private fun category(ext: String) = when (ext) {
                   in VIDEO -> "Videos"
-                  "mp3", "aac", "flac", "wav", "ogg", "m4a" -> "Audio"
-                  "jpg", "jpeg", "png", "gif", "webp" -> "Images"
+                  in AUDIO -> "Audio"
+                  in IMAGE -> "Images"
                   "apk" -> "APK files"
                   in TEXT, "pdf", "doc", "docx" -> "Documents"
                   else -> "Other"
@@ -118,11 +117,12 @@ jobs:
                   super.onCreate(savedInstanceState)
                   val storage = Environment.getExternalStorageDirectory()
                   val stat = StatFs(storage.path)
-                  val root = column()
-                  root.label("Used ${size(stat.totalBytes - stat.availableBytes)} of ${size(stat.totalBytes)}", 20f)
-                  val status = root.label("Scanning…")
-                  val (view, rows) = root.list()
-                  setContentView(root)
+                  val used = stat.totalBytes - stat.availableBytes
+                  val root = page("Storage", "${size(used)} used of ${size(stat.totalBytes)}  ·  ${size(stat.availableBytes)} free")
+                  root.progressBar().progress = (used * 1000 / maxOf(stat.totalBytes, 1L)).toInt()
+                  val status = root.label("Scanning…", 13f, MUTED)
+                  val (view, adapter) = root.list()
+                  show(root)
                   view.requestFocus()
 
                   thread {
@@ -137,12 +137,15 @@ jobs:
                           largest.add(bytes to f)
                           if (largest.size > 200) largest = ArrayList(largest.sortedByDescending { it.first }.take(20))
                       }
-                      val lines = totals.toList().sortedByDescending { it.second }.map { "${it.first}: ${size(it.second)}" } +
-                          "Largest files" +
-                          largest.sortedByDescending { it.first }.take(20).map { "${size(it.first)}  ${it.second.absolutePath}" }
+                      val all = maxOf(totals.values.sum(), 1L)
+                      val rows = totals.toList().sortedByDescending { it.second }.map {
+                          Row(it.first, size(it.second), R.drawable.ic_folder, FOLDER, bar = (it.second * 1000 / all).toInt())
+                      } + Row("Largest files") + largest.sortedByDescending { it.first }.take(20).map {
+                          Row(it.second.name, "${size(it.first)}  ·  ${it.second.parent}", R.drawable.ic_file)
+                      }
                       ui {
                           status.text = "Scan complete"
-                          rows.addAll(lines)
+                          adapter.set(rows)
                       }
                   }
               }
@@ -154,7 +157,7 @@ jobs:
           cat > 'app/src/main/java/com/example/tvfm/EditorActivity.kt' <<'TVFM_EOF'
           package com.example.tvfm
 
-          import android.app.Activity
+          import android.graphics.Color
           import android.os.Bundle
           import android.text.InputType
           import android.view.Gravity
@@ -165,7 +168,7 @@ jobs:
 
           private const val MAX_EDIT_BYTES = 200 * 1024
 
-          class EditorActivity : Activity() {
+          class EditorActivity : BaseActivity() {
               private var input: EditText? = null
               private var saved = ""
 
@@ -178,30 +181,33 @@ jobs:
                       Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(file.readBytes())).toString()
                   }.getOrNull()
 
-                  val root = column()
+                  val root = page(file.name)
                   val bar = LinearLayout(this)
                   bar.button("Back") { leave() }
-                  if (original != null) bar.button("Save") {
+                  if (original != null) bar.button("Save", primary = true) {
                       val text = input?.text.toString()
                       val ok = runCatching { file.writeText(text) }.isSuccess
                       if (ok) saved = text
                       toast(if (ok) "Saved" else "Could not save")
                   }
                   root.addView(bar)
-                  root.label(file.name)
                   if (original == null) {
-                      root.label("Cannot open: larger than 200 KB or not plain text.")
+                      root.label("Cannot open: larger than 200 KB or not plain text.", color = MUTED)
                   } else {
                       saved = original
                       val edit = EditText(this)
                       edit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
                           InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                       edit.gravity = Gravity.TOP
+                      edit.textSize = 14f
+                      edit.setTextColor(Color.WHITE)
+                      edit.background = box(PANEL)
+                      edit.setPadding(dp(12), dp(10), dp(12), dp(10))
                       edit.setText(original)
-                      root.addView(edit, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+                      root.addView(edit, LinearLayout.LayoutParams(MATCH, 0, 1f))
                       input = edit
                   }
-                  setContentView(root)
+                  show(root)
               }
 
               private fun leave() {
@@ -220,13 +226,10 @@ jobs:
           cat > 'app/src/main/java/com/example/tvfm/FtpActivity.kt' <<'TVFM_EOF'
           package com.example.tvfm
 
-          import android.app.Activity
           import android.content.Context
           import android.os.Bundle
           import android.text.InputType
           import android.view.WindowManager
-          import android.widget.ArrayAdapter
-          import android.widget.EditText
           import android.widget.LinearLayout
           import android.widget.ProgressBar
           import android.widget.ScrollView
@@ -234,7 +237,7 @@ jobs:
           import java.util.concurrent.Executors
 
           /** Connects to an FTP server running on a phone and copies files to this device. */
-          class FtpActivity : Activity() {
+          class FtpActivity : BaseActivity() {
               // One background thread: an FTP connection can only do one thing at a time.
               private val worker = Executors.newSingleThreadExecutor()
               @Volatile private var client: FtpClient? = null
@@ -242,7 +245,7 @@ jobs:
               private var dir = "/"
               private var files: List<RemoteFile> = emptyList()
               private var busy = false
-              private var rows: ArrayAdapter<String>? = null
+              private var rows: RowAdapter? = null
               private lateinit var status: TextView
               private lateinit var bar: ProgressBar
 
@@ -256,22 +259,19 @@ jobs:
                   rows = null
                   busy = false
                   val saved = getSharedPreferences("ftp", Context.MODE_PRIVATE)
-                  val root = column()
-                  root.label("Phone FTP", 24f)
-                  root.label("Start an FTP server app on your phone, then enter what it shows.")
-                  fun field(hint: String, value: String, type: Int = InputType.TYPE_CLASS_TEXT) = EditText(this).also {
-                      it.hint = hint
-                      it.setSingleLine()
-                      it.inputType = type
-                      it.setText(value)
-                      root.addView(it)
-                  }
+                  val root = page("Phone FTP", "Start an FTP server app on your phone, then enter what it shows.")
+                  val form = vertical()
+                  form.background = box(PANEL, 14)
+                  form.setPadding(dp(16), dp(10), dp(16), dp(10))
+                  val width = if (resources.configuration.screenWidthDp >= 720) dp(480) else MATCH
+                  root.addView(form, LinearLayout.LayoutParams(width, WRAP))
+                  fun field(hint: String, value: String, type: Int = InputType.TYPE_CLASS_TEXT) = form.input(hint, value, type)
                   val host = field("IP address, e.g. 192.168.0.5", saved.getString("host", "").orEmpty(),
                       InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
                   val port = field("Port", saved.getString("port", "2121").orEmpty(), InputType.TYPE_CLASS_NUMBER)
                   val user = field("User (empty if none)", saved.getString("user", "").orEmpty())
                   val password = field("Password", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
-                  root.button("Connect") {
+                  form.button("Connect", primary = true) {
                       val address = host.text.toString().trim().removePrefix("ftp://").trimEnd('/')
                       val ip = address.substringBefore(':')
                       val number = address.substringAfter(':', port.text.toString()).toIntOrNull()
@@ -282,8 +282,8 @@ jobs:
                           connect(ip, number, user.text.toString(), password.text.toString())
                       }
                   }
-                  status = root.label(message)
-                  setContentView(ScrollView(this).apply { addView(root) })
+                  status = root.label(message, 14f, MUTED)
+                  show(ScrollView(this).apply { addView(root) })
               }
 
               private fun connect(host: String, port: Int, user: String, password: String) {
@@ -302,7 +302,7 @@ jobs:
                           result.onSuccess { (start, list) ->
                               startDir = start
                               showList()
-                              show(start, list)
+                              fill(start, list)
                           }.onFailure {
                               disconnect()
                               status.text = "Could not connect: ${it.message}"
@@ -312,8 +312,8 @@ jobs:
               }
 
               private fun showList() {
-                  val root = column()
-                  status = root.label("")
+                  val root = page("Phone files", "Choose a file to copy it to this device.")
+                  status = root.label("", 13f, MUTED)
                   bar = root.progressBar()
                   val buttons = LinearLayout(this)
                   buttons.button("Disconnect") { disconnect(); showForm() }
@@ -326,17 +326,17 @@ jobs:
                       if (file.isDir) open(path)
                       else confirm("Download to this device?", file.name) { download(path, file) }
                   }
-                  setContentView(root)
+                  show(root)
                   view.requestFocus()
               }
 
-              private fun show(path: String, list: List<RemoteFile>) {
+              private fun fill(path: String, list: List<RemoteFile>) {
                   dir = path
                   files = list
                   status.text = path
-                  rows?.clear()
-                  rows?.addAll(list.map {
-                      if (it.isDir) "[ ${it.name} ]" else if (it.size >= 0) "${it.name}    ${size(it.size)}" else it.name
+                  rows?.set(list.map {
+                      if (it.isDir) Row(it.name, "", R.drawable.ic_folder, FOLDER)
+                      else Row(it.name, if (it.size >= 0) size(it.size) else "", R.drawable.ic_file)
                   })
               }
 
@@ -349,7 +349,7 @@ jobs:
                       val result = runCatching { ftp.list(path) }
                       ui {
                           busy = false
-                          result.onSuccess { show(path, it) }.onFailure { lost(it) }
+                          result.onSuccess { fill(path, it) }.onFailure { lost(it) }
                       }
                   }
               }
@@ -570,28 +570,31 @@ jobs:
           package com.example.tvfm
 
           import android.Manifest
-          import android.app.Activity
           import android.app.AlertDialog
           import android.content.Intent
           import android.content.pm.PackageManager
+          import android.content.res.Configuration
           import android.net.Uri
           import android.os.Build
           import android.os.Bundle
           import android.os.Environment
           import android.os.storage.StorageManager
           import android.provider.Settings
+          import android.text.TextUtils
           import android.view.KeyEvent
           import android.view.View
-          import android.widget.ArrayAdapter
-          import android.widget.Button
           import android.widget.HorizontalScrollView
           import android.widget.LinearLayout
           import android.widget.ListView
+          import android.widget.ScrollView
           import android.widget.TextView
           import java.io.File
+          import java.text.DateFormat
+          import java.util.Date
+          import java.util.Locale
           import kotlin.concurrent.thread
 
-          class MainActivity : Activity() {
+          class MainActivity : BaseActivity() {
               private var dir: File = Environment.getExternalStorageDirectory()
               private var files: List<File> = emptyList()
               private val picked = LinkedHashSet<File>() // files chosen for sending
@@ -601,10 +604,13 @@ jobs:
               private var generation = 0
               private var roots: List<File> = emptyList()
               private var listView: ListView? = null
-              private var adapter: ArrayAdapter<String>? = null
+              private var adapter: RowAdapter? = null
+              private var wide = false
+              private lateinit var heading: TextView
+              private lateinit var empty: TextView
               private lateinit var path: TextView
-              private lateinit var pasteButton: Button
-              private lateinit var sendButton: Button
+              private lateinit var pasteButton: TextView
+              private lateinit var sendButton: TextView
 
               private fun hasAccess() = when {
                   Build.VERSION.SDK_INT >= 30 -> Environment.isExternalStorageManager()
@@ -615,6 +621,7 @@ jobs:
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
+                  wide = resources.configuration.screenWidthDp >= 720
                   savedInstanceState?.getString("dir")?.let { dir = File(it) }
               }
 
@@ -638,10 +645,9 @@ jobs:
 
               private fun showPermission() {
                   listView = null
-                  val root = column()
-                  root.label("Storage permission is needed to show your files.", 18f)
-                  root.button("Allow access") { requestAccess() }.requestFocus()
-                  setContentView(root)
+                  val root = page("TV File Manager", "Storage permission is needed to show your files.")
+                  root.button("Allow access", primary = true) { requestAccess() }.requestFocus()
+                  show(root)
               }
 
               private fun requestAccess() {
@@ -674,55 +680,120 @@ jobs:
 
               private fun showBrowser() {
                   roots = volumes()
-                  val root = column()
-                  val bar = LinearLayout(this)
-                  roots.forEachIndexed { i, r -> bar.button(if (i == 0) "Internal" else r.name) { open(r) } }
-                  bar.button("Storage") { startActivity(Intent(this, AnalysisActivity::class.java)) }
-                  bar.button("Receive") { startActivity(Intent(this, ReceiveActivity::class.java)) }
-                  bar.button("Phone FTP") { startActivity(Intent(this, FtpActivity::class.java)) }
-                  bar.button("New folder") { create(true) }
-                  bar.button("New text") { create(false) }
-                  pasteButton = bar.button("Paste") { paste() }
-                  sendButton = bar.button("Send") { send(picked.toList()) }
-                  root.addView(HorizontalScrollView(this).apply { addView(bar) })
-                  path = root.label("")
-                  val (view, rows) = root.list()
+
+                  val menuBar = if (wide) vertical() else LinearLayout(this)
+                  if (wide) menuBar.label("File Manager", 18f, WHITE, true).setPadding(dp(6), 0, 0, dp(10))
+                  roots.forEachIndexed { i, r ->
+                      menuBar.button(if (i == 0) "Internal" else r.name, if (i == 0) R.drawable.ic_storage else R.drawable.ic_usb) { open(r) }
+                  }
+                  menuBar.button("Downloads", R.drawable.ic_download) { open(downloads()) }
+                  if (wide) menuBar.label("TOOLS", 11f, MUTED, true).setPadding(dp(6), dp(12), 0, dp(4))
+                  menuBar.button("Analyze", R.drawable.ic_storage) { startActivity(Intent(this, AnalysisActivity::class.java)) }
+                  menuBar.button("Receive", R.drawable.ic_download) { startActivity(Intent(this, ReceiveActivity::class.java)) }
+                  menuBar.button("Phone FTP", R.drawable.ic_phone) { startActivity(Intent(this, FtpActivity::class.java)) }
+
+                  val content = vertical()
+                  content.setPadding(dp(if (wide) 24 else 12), dp(14), dp(if (wide) 32 else 12), dp(14))
+                  heading = content.label("", 22f, WHITE, true)
+                  heading.isSingleLine = true
+                  path = content.label("", 12f, MUTED)
+                  path.isSingleLine = true
+                  path.ellipsize = TextUtils.TruncateAt.START
+                  val actions = LinearLayout(this)
+                  actions.button("New", R.drawable.ic_add) { newItem() }
+                  pasteButton = actions.button("Paste", R.drawable.ic_paste, true) { paste() }
+                  sendButton = actions.button("Send", R.drawable.ic_send, true) { send(picked.toList()) }
+                  content.addView(actions)
+                  empty = content.label("This folder is empty", 15f, MUTED)
+                  val (view, rows) = content.list { position -> files.getOrNull(position)?.let { menu(it) } }
                   listView = view
                   adapter = rows
                   view.setOnItemClickListener { _, _, position, _ -> files.getOrNull(position)?.let { click(it) } }
                   view.setOnItemLongClickListener { _, _, position, _ -> files.getOrNull(position)?.let { menu(it) }; true }
-                  setContentView(root)
+
+                  val screen = LinearLayout(this)
+                  if (wide) {
+                      menuBar.setPadding(dp(24), dp(18), dp(8), dp(18))
+                      val side = ScrollView(this)
+                      side.setBackgroundColor(PANEL)
+                      side.addView(menuBar)
+                      screen.addView(side, LinearLayout.LayoutParams(dp(210), MATCH))
+                      screen.addView(content, LinearLayout.LayoutParams(0, MATCH, 1f))
+                  } else {
+                      screen.orientation = LinearLayout.VERTICAL
+                      menuBar.setPadding(dp(12), dp(8), dp(4), dp(8))
+                      val top = HorizontalScrollView(this)
+                      top.setBackgroundColor(PANEL)
+                      top.addView(menuBar)
+                      screen.addView(top, LinearLayout.LayoutParams(MATCH, WRAP))
+                      screen.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f))
+                  }
+                  show(screen)
                   view.requestFocus()
                   refresh()
               }
 
+              override fun onConfigurationChanged(newConfig: Configuration) {
+                  super.onConfigurationChanged(newConfig)
+                  val now = newConfig.screenWidthDp >= 720
+                  val isTv = newConfig.uiMode and Configuration.UI_MODE_TYPE_MASK == Configuration.UI_MODE_TYPE_TELEVISION
+                  if (!isTv && now != wide) {
+                      wide = now
+                      if (listView != null) showBrowser()
+                  }
+              }
+
               private fun open(folder: File) {
                   dir = folder
+                  listView?.setSelection(0)
                   refresh()
+              }
+
+              private fun row(f: File, selected: Set<File>): Row {
+                  val ext = f.extension.lowercase()
+                  val (icon, tint) = when {
+                      f.isDirectory -> R.drawable.ic_folder to FOLDER
+                      ext in VIDEO -> R.drawable.ic_video to ACCENT
+                      ext in AUDIO -> R.drawable.ic_audio to ACCENT
+                      ext in IMAGE -> R.drawable.ic_image to ACCENT
+                      ext in TEXT -> R.drawable.ic_text to WHITE
+                      ext == "apk" -> R.drawable.ic_apk to FOLDER
+                      else -> R.drawable.ic_file to MUTED
+                  }
+                  val date = DateFormat.getDateInstance(DateFormat.MEDIUM, Locale.US).format(Date(f.lastModified()))
+                  val detail = if (f.isDirectory) date else "${size(f.length())}  ·  $date"
+                  val chosen = f in selected
+                  return Row(f.name, if (chosen) "Selected  ·  $detail" else detail, icon, tint, chosen)
               }
 
               private fun refresh() {
                   val target = dir
                   val current = ++generation
                   picked.retainAll { it.exists() }
+                  val chosen = picked.size
                   pasteButton.visibility = if (clip != null) View.VISIBLE else View.GONE
-                  sendButton.visibility = if (picked.isEmpty()) View.GONE else View.VISIBLE
-                  sendButton.text = "Send (${picked.size})"
-                  path.text = "${target.absolutePath}   (hold OK for options)"
+                  sendButton.visibility = if (chosen == 0) View.GONE else View.VISIBLE
+                  sendButton.text = "Send ($chosen)"
+                  heading.text = if (roots.firstOrNull() == target) "Internal storage" else target.name
+                  path.text = target.absolutePath
+                  val selected = picked.toSet()
                   thread {
                       val found = target.listFiles()
                           ?.sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase() })).orEmpty()
-                      val names = found.map {
-                          val mark = if (it in picked) "✓ " else ""
-                          if (it.isDirectory) "$mark[ ${it.name} ]" else "$mark${it.name}    ${size(it.length())}"
-                      }
+                      val rows = found.map { row(it, selected) }
                       ui {
                           if (current != generation) return@ui
                           files = found
-                          adapter?.clear()
-                          adapter?.addAll(names)
+                          adapter?.set(rows)
+                          empty.visibility = if (found.isEmpty()) View.VISIBLE else View.GONE
                       }
                   }
+              }
+
+              private fun newItem() {
+                  AlertDialog.Builder(this).setTitle("New")
+                      .setItems(arrayOf("Folder", "Text file")) { _, which -> create(which == 0) }
+                      .show()
               }
 
               private fun click(f: File) {
@@ -1009,7 +1080,6 @@ jobs:
           cat > 'app/src/main/java/com/example/tvfm/PlayerActivity.kt' <<'TVFM_EOF'
           package com.example.tvfm
 
-          import android.app.Activity
           import android.net.Uri
           import android.os.Bundle
           import android.view.KeyEvent
@@ -1021,7 +1091,7 @@ jobs:
           import androidx.media3.ui.PlayerView
           import java.io.File
 
-          class PlayerActivity : Activity() {
+          class PlayerActivity : BaseActivity() {
               private var exo: ExoPlayer? = null
               private lateinit var view: PlayerView
 
@@ -1065,7 +1135,6 @@ jobs:
           cat > 'app/src/main/java/com/example/tvfm/TransferActivities.kt' <<'TVFM_EOF'
           package com.example.tvfm
 
-          import android.app.Activity
           import android.app.AlertDialog
           import android.content.Context
           import android.net.wifi.WifiManager
@@ -1074,6 +1143,7 @@ jobs:
           import android.view.WindowManager
           import android.widget.LinearLayout
           import android.widget.ProgressBar
+          import android.widget.ScrollView
           import android.widget.TextView
           import java.io.File
           import java.net.DatagramSocket
@@ -1092,13 +1162,7 @@ jobs:
               .filterIsInstance<Inet4Address>()
               .joinToString { it.hostAddress.orEmpty() }
 
-          fun LinearLayout.progressBar(): ProgressBar =
-              ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).also {
-                  it.max = 1000
-                  addView(it, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-              }
-
-          class ReceiveActivity : Activity() {
+          class ReceiveActivity : BaseActivity() {
               private var server: ServerSocket? = null
               private var udp: DatagramSocket? = null
               private var lock: WifiManager.MulticastLock? = null
@@ -1109,14 +1173,18 @@ jobs:
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                  val root = column()
-                  root.label("Ready to receive", 24f)
-                  root.label("Device name: ${deviceName()}")
-                  root.label("IP: ${localIps()}")
-                  root.label("Files are saved in the Download folder. Keep this screen open.")
-                  status = root.label("Waiting…", 18f)
+                  val root = page("Ready to receive", "Files are saved in the Download folder. Keep this screen open.")
+                  val card = vertical()
+                  card.background = box(PANEL, 14)
+                  card.setPadding(dp(20), dp(16), dp(20), dp(16))
+                  card.label("DEVICE NAME", 11f, MUTED, true)
+                  card.label(deviceName(), 20f)
+                  card.label("IP ADDRESS", 11f, MUTED, true)
+                  card.label(localIps(), 24f, ACCENT, true)
+                  root.addView(card, LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(0, dp(10), 0, dp(14)) })
+                  status = root.label("Waiting…", 17f)
                   bar = root.progressBar()
-                  setContentView(root)
+                  show(ScrollView(this).apply { addView(root) })
 
                   val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
                   lock = wifi.createMulticastLock("tvfm").apply { acquire() }
@@ -1179,7 +1247,7 @@ jobs:
               }
           }
 
-          class SendActivity : Activity() {
+          class SendActivity : BaseActivity() {
               private var files: List<File> = emptyList()
               private var peers: List<Peer> = emptyList()
               private var busy = false
@@ -1188,27 +1256,24 @@ jobs:
                   super.onCreate(savedInstanceState)
                   window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                   files = intent.getStringArrayExtra("paths").orEmpty().map { File(it) }
-                  val root = column()
-                  root.label("Send ${files.size} file(s)", 22f)
-                  root.label("On the other device, open this app and press Receive.")
-                  val status = root.label("")
-                  val bar = root.progressBar()
+                  val root = page("Send ${files.size} file(s)", "On the other device, open this app and press Receive.")
                   val buttons = LinearLayout(this)
                   root.addView(buttons)
+                  val status = root.label("", 14f, MUTED)
+                  val bar = root.progressBar()
                   val (view, rows) = root.list()
-                  setContentView(root)
+                  show(root)
 
                   fun search() {
                       if (busy) return
                       status.text = "Searching for devices…"
-                      rows.clear()
+                      rows.set(emptyList())
                       peers = emptyList()
                       thread {
                           val found = runCatching { findPeers() }.getOrDefault(emptyList())
                           ui {
                               peers = found
-                              rows.clear()
-                              rows.addAll(found.map { "${it.name}  (${it.ip})" })
+                              rows.set(found.map { Row(it.name, it.ip, R.drawable.ic_phone, ACCENT) })
                               status.text = if (found.isEmpty()) "No device found. Try again or enter the IP." else "Choose a device"
                               view.requestFocus()
                           }
@@ -1243,7 +1308,7 @@ jobs:
                       }
                   }
 
-                  buttons.button("Search again") { search() }
+                  buttons.button("Search again", primary = true) { search() }
                   buttons.button("Enter IP") { ask("IP address") { send(it) } }
                   view.setOnItemClickListener { _, _, position, _ -> peers.getOrNull(position)?.let { send(it.ip) } }
                   search()
@@ -1259,19 +1324,63 @@ jobs:
           import android.app.Activity
           import android.app.AlertDialog
           import android.content.Context
+          import android.content.res.Configuration
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.Drawable
+          import android.graphics.drawable.GradientDrawable
+          import android.graphics.drawable.StateListDrawable
           import android.os.Environment
+          import android.text.TextUtils
           import android.text.format.Formatter
-          import android.widget.ArrayAdapter
-          import android.widget.Button
+          import android.view.Gravity
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.BaseAdapter
           import android.widget.EditText
+          import android.widget.FrameLayout
+          import android.widget.ImageView
           import android.widget.LinearLayout
           import android.widget.ListView
+          import android.widget.ProgressBar
           import android.widget.TextView
           import android.widget.Toast
           import java.io.File
 
           val VIDEO = setOf("mp4", "mkv", "avi", "webm", "mov", "ts", "m4v", "3gp")
+          val AUDIO = setOf("mp3", "aac", "flac", "wav", "ogg", "m4a")
+          val IMAGE = setOf("jpg", "jpeg", "png", "gif", "webp")
           val TEXT = setOf("txt", "log", "json", "xml", "srt", "md", "csv", "ini", "conf", "m3u", "html")
+
+          // One place for all colours.
+          val BG = Color.parseColor("#0E141D")
+          val PANEL = Color.parseColor("#16202E")
+          val CARD = Color.parseColor("#1D2939")
+          val ACCENT = Color.parseColor("#4F9DFF")
+          val FOLDER = Color.parseColor("#FFB547")
+          val WHITE = Color.parseColor("#F2F5F9")
+          val MUTED = Color.parseColor("#93A1B5")
+
+          const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+          const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+
+          /** Keeps the same layout size on every TV and stops very large phone fonts breaking it. */
+          open class BaseActivity : Activity() {
+              override fun attachBaseContext(newBase: Context) {
+                  val current = newBase.resources.configuration
+                  val change = Configuration()
+                  if (current.uiMode and Configuration.UI_MODE_TYPE_MASK == Configuration.UI_MODE_TYPE_TELEVISION) {
+                      val metrics = newBase.resources.displayMetrics
+                      change.densityDpi = metrics.widthPixels * 160 / 960 // every TV is 960 dp wide
+                      change.screenWidthDp = 960
+                      change.screenHeightDp = metrics.heightPixels * 160 / change.densityDpi
+                      change.fontScale = 1f
+                  } else {
+                      change.fontScale = minOf(current.fontScale, 1.15f)
+                  }
+                  super.attachBaseContext(newBase.createConfigurationContext(change))
+              }
+          }
 
           fun downloads(): File = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).apply { mkdirs() }
 
@@ -1282,31 +1391,184 @@ jobs:
           /** Runs [block] on the UI thread unless the screen is already gone. */
           fun Activity.ui(block: () -> Unit) = runOnUiThread { if (!isFinishing && !isDestroyed) block() }
 
-          fun Activity.column(): LinearLayout = LinearLayout(this).apply {
-              orientation = LinearLayout.VERTICAL
-              setPadding(dp(24), dp(16), dp(24), dp(16))
+          fun Context.box(color: Int, radius: Int = 10, stroke: Int = 0): GradientDrawable = GradientDrawable().also {
+              it.setColor(color)
+              it.cornerRadius = dp(radius).toFloat()
+              if (stroke != 0) it.setStroke(dp(2), stroke)
           }
 
-          fun LinearLayout.label(text: String, sp: Float = 16f): TextView = TextView(context).also {
-              it.text = text
-              it.textSize = sp
-              it.setPadding(0, context.dp(6), 0, context.dp(6))
-              addView(it)
+          /** Background with a clear outline when the remote is on it. */
+          fun Context.focusBackground(normal: Int): Drawable = StateListDrawable().also {
+              val active = box(Color.parseColor("#2B4A75"), 10, ACCENT)
+              it.addState(intArrayOf(android.R.attr.state_focused), active)
+              it.addState(intArrayOf(android.R.attr.state_pressed), box(Color.parseColor("#2B4A75")))
+              it.addState(intArrayOf(android.R.attr.state_selected), box(CARD))
+              it.addState(intArrayOf(), box(normal))
           }
 
-          fun LinearLayout.button(text: String, onClick: () -> Unit): Button = Button(context).also {
-              it.text = text
-              it.isAllCaps = false
-              it.setOnClickListener { onClick() }
-              addView(it, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+          fun Context.text(value: String, sp: Float = 15f, color: Int = WHITE, bold: Boolean = false): TextView =
+              TextView(this).also {
+                  it.text = value
+                  it.textSize = sp
+                  it.setTextColor(color)
+                  if (bold) it.typeface = Typeface.DEFAULT_BOLD
+              }
+
+          fun Context.icon(id: Int, color: Int, size: Int): Drawable? = getDrawable(id)?.mutate()?.also {
+              it.setBounds(0, 0, dp(size), dp(size))
+              // MULTIPLY keeps the dark details drawn inside some icons.
+              it.setColorFilter(color, android.graphics.PorterDuff.Mode.MULTIPLY)
           }
 
-          /** A list that fills the rest of the screen. ListView works well with a TV remote. */
-          fun LinearLayout.list(): Pair<ListView, ArrayAdapter<String>> {
+          fun LinearLayout.label(value: String, sp: Float = 15f, color: Int = WHITE, bold: Boolean = false): TextView =
+              context.text(value, sp, color, bold).also {
+                  it.setPadding(0, context.dp(4), 0, context.dp(4))
+                  addView(it)
+              }
+
+          /** A focusable button; used everywhere so all buttons have the same size and look. */
+          fun LinearLayout.button(value: String, icon: Int = 0, primary: Boolean = false, onClick: () -> Unit): TextView {
+              val view = context.text(value, 14f, WHITE, primary)
+              view.gravity = Gravity.CENTER_VERTICAL
+              view.isFocusable = true
+              view.isClickable = true
+              view.isSingleLine = true
+              view.minHeight = context.dp(40)
+              view.setPadding(context.dp(14), context.dp(8), context.dp(14), context.dp(8))
+              view.background = context.focusBackground(if (primary) Color.parseColor("#2F6FC4") else CARD)
+              if (icon != 0) {
+                  view.setCompoundDrawables(context.icon(icon, WHITE, 18), null, null, null)
+                  view.compoundDrawablePadding = context.dp(10)
+              }
+              view.setOnClickListener { onClick() }
+              val params = LinearLayout.LayoutParams(if (orientation == LinearLayout.VERTICAL) MATCH else WRAP, WRAP)
+              params.setMargins(0, context.dp(3), context.dp(8), context.dp(3))
+              addView(view, params)
+              return view
+          }
+
+          fun Context.vertical(): LinearLayout = LinearLayout(this).also { it.orientation = LinearLayout.VERTICAL }
+
+          /** Puts [content] on screen, below the status bar on phones. */
+          fun Activity.show(content: View) {
+              val frame = FrameLayout(this)
+              frame.setBackgroundColor(BG)
+              frame.fitsSystemWindows = true
+              frame.addView(content, FrameLayout.LayoutParams(MATCH, MATCH))
+              setContentView(frame)
+          }
+
+          /** A page with a title; add the page's own views to the returned layout. */
+          fun Activity.page(title: String, subtitle: String = ""): LinearLayout {
+              val side = if (resources.configuration.screenWidthDp >= 720) 40 else 16
+              val root = vertical()
+              root.setPadding(dp(side), dp(18), dp(side), dp(18))
+              root.label(title, 22f, WHITE, true)
+              if (subtitle.isNotEmpty()) root.label(subtitle, 13f, MUTED)
+              return root
+          }
+
+          fun LinearLayout.progressBar(): ProgressBar =
+              ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).also {
+                  it.max = 1000
+                  addView(it, LinearLayout.LayoutParams(MATCH, WRAP))
+              }
+
+          fun LinearLayout.input(hint: String, value: String, type: Int): EditText = EditText(context).also {
+              it.hint = hint
+              it.setSingleLine()
+              it.inputType = type
+              it.textSize = 15f
+              it.setTextColor(WHITE)
+              it.setHintTextColor(MUTED)
+              it.setText(value)
+              addView(it, LinearLayout.LayoutParams(MATCH, WRAP))
+          }
+
+          class Row(
+              val title: String,
+              val subtitle: String = "",
+              val icon: Int = 0,
+              val tint: Int = MUTED,
+              val checked: Boolean = false,
+              val bar: Int = -1,
+          )
+
+          class RowAdapter(private val context: Context, private val onMore: ((Int) -> Unit)? = null) : BaseAdapter() {
+              private var rows: List<Row> = emptyList()
+
+              private class Holder(val icon: ImageView, val title: TextView, val subtitle: TextView, val bar: ProgressBar, val more: TextView)
+
+              fun set(list: List<Row>) {
+                  rows = list
+                  notifyDataSetChanged()
+              }
+
+              override fun getCount() = rows.size
+              override fun getItem(position: Int): Any = rows[position]
+              override fun getItemId(position: Int) = position.toLong()
+
+              override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                  val view = convertView ?: create()
+                  val holder = view.tag as Holder
+                  val row = rows[position]
+                  if (row.icon != 0) holder.icon.setImageDrawable(context.icon(row.icon, row.tint, 28))
+                  holder.icon.visibility = if (row.icon != 0) View.VISIBLE else View.GONE
+                  holder.title.text = row.title
+                  holder.subtitle.text = row.subtitle
+                  holder.subtitle.visibility = if (row.subtitle.isEmpty()) View.GONE else View.VISIBLE
+                  holder.bar.visibility = if (row.bar < 0) View.GONE else View.VISIBLE
+                  holder.bar.progress = maxOf(row.bar, 0)
+                  holder.more.setOnClickListener { onMore?.invoke(position) }
+                  view.background = context.box(if (row.checked) Color.parseColor("#24466E") else PANEL)
+                  return view
+              }
+
+              private fun create(): View {
+                  val line = LinearLayout(context)
+                  line.gravity = Gravity.CENTER_VERTICAL
+                  line.minimumHeight = context.dp(56)
+                  line.setPadding(context.dp(14), context.dp(6), context.dp(6), context.dp(6))
+                  // The list itself keeps the focus, so OK and long OK work from the remote.
+                  line.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                  val icon = ImageView(context)
+                  line.addView(icon, LinearLayout.LayoutParams(context.dp(28), context.dp(28)).apply { rightMargin = context.dp(14) })
+                  val texts = context.vertical()
+                  val title = context.text("", 15f)
+                  title.isSingleLine = true
+                  title.ellipsize = TextUtils.TruncateAt.MIDDLE
+                  val subtitle = context.text("", 12f, MUTED)
+                  subtitle.isSingleLine = true
+                  subtitle.ellipsize = TextUtils.TruncateAt.MIDDLE
+                  texts.addView(title)
+                  texts.addView(subtitle)
+                  val bar = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal)
+                  bar.max = 1000
+                  texts.addView(bar, LinearLayout.LayoutParams(MATCH, WRAP))
+                  line.addView(texts, LinearLayout.LayoutParams(0, WRAP, 1f))
+                  val more = context.text("⋮", 20f, MUTED)
+                  more.gravity = Gravity.CENTER
+                  more.visibility = if (onMore == null) View.GONE else View.VISIBLE
+                  line.addView(more, LinearLayout.LayoutParams(context.dp(40), context.dp(44)))
+                  line.tag = Holder(icon, title, subtitle, bar, more)
+                  return line
+              }
+          }
+
+          /** A list that fills the rest of the screen. */
+          fun LinearLayout.list(onMore: ((Int) -> Unit)? = null): Pair<ListView, RowAdapter> {
               val view = ListView(context)
-              val adapter = ArrayAdapter<String>(context, android.R.layout.simple_list_item_1)
+              val adapter = RowAdapter(context, onMore)
               view.adapter = adapter
-              addView(view, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+              view.divider = null
+              view.dividerHeight = context.dp(4)
+              view.selector = StateListDrawable().also {
+                  it.addState(intArrayOf(android.R.attr.state_pressed), context.box(Color.parseColor("#334F9DFF")))
+                  it.addState(intArrayOf(android.R.attr.state_focused), context.box(Color.parseColor("#264F9DFF"), 10, ACCENT))
+                  it.addState(intArrayOf(), context.box(Color.TRANSPARENT))
+              }
+              view.setDrawSelectorOnTop(true)
+              addView(view, LinearLayout.LayoutParams(MATCH, 0, 1f))
               return view to adapter
           }
 
@@ -1325,6 +1587,170 @@ jobs:
                   .show()
           }
           TVFM_EOF
+      - name: Write app/src/main/res/drawable/banner.xml
+        run: |
+          mkdir -p "$(dirname 'app/src/main/res/drawable/banner.xml')"
+          cat > 'app/src/main/res/drawable/banner.xml' <<'TVFM_EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="320dp" android:height="180dp"
+              android:viewportWidth="320" android:viewportHeight="180">
+              <path android:fillColor="#16202E" android:pathData="M0,0h320v180H0z" />
+              <path android:fillColor="#FFB547" android:pathData="M100,50h45l14,16h61v66H100z" />
+              <path android:fillColor="#4F9DFF" android:pathData="M100,140h120v6H100z" />
+          </vector>
+          TVFM_EOF
+      - name: Write app/src/main/res/drawable/ic_add.xml
+        run: |
+          mkdir -p "$(dirname 'app/src/main/res/drawable/ic_add.xml')"
+          cat > 'app/src/main/res/drawable/ic_add.xml' <<'TVFM_EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFF" android:pathData="M11,4h2v7h7v2h-7v7h-2v-7H4v-2h7z" />
+          </vector>
+          TVFM_EOF
+      - name: Write app/src/main/res/drawable/ic_apk.xml
+        run: |
+          mkdir -p "$(dirname 'app/src/main/res/drawable/ic_apk.xml')"
+          cat > 'app/src/main/res/drawable/ic_apk.xml' <<'TVFM_EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFF" android:pathData="M4,8l8,-5l8,5v8l-8,5l-8,-5z" />
+              <path android:fillColor="#16202E" android:pathData="M8,10v4l4,2.5l4,-2.5v-4l-4,-2.5z" />
+          </vector>
+          TVFM_EOF
+      - name: Write app/src/main/res/drawable/ic_audio.xml
+        run: |
+          mkdir -p "$(dirname 'app/src/main/res/drawable/ic_audio.xml')"
+          cat > 'app/src/main/res/drawable/ic_audio.xml' <<'TVFM_EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFF" android:pathData="M10,4h9v4h-6v9.5a3.5,3.5 0,1 1,-3,-3.46z" />
+          </vector>
+          TVFM_EOF
+      - name: Write app/src/main/res/drawable/ic_download.xml
+        run: |
+          mkdir -p "$(dirname 'app/src/main/res/drawable/ic_download.xml')"
+          cat > 'app/src/main/res/drawable/ic_download.xml' <<'TVFM_EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFF" android:pathData="M10,3h4v8h4l-6,6l-6,-6h4z M4,19h16v2H4z" />
+          </vector>
+          TVFM_EOF
+      - name: Write app/src/main/res/drawable/ic_file.xml
+        run: |
+          mkdir -p "$(dirname 'app/src/main/res/drawable/ic_file.xml')"
+          cat > 'app/src/main/res/drawable/ic_file.xml' <<'TVFM_EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFF" android:pathData="M6,3h8l5,5v13H6z" />
+          </vector>
+          TVFM_EOF
+      - name: Write app/src/main/res/drawable/ic_folder.xml
+        run: |
+          mkdir -p "$(dirname 'app/src/main/res/drawable/ic_folder.xml')"
+          cat > 'app/src/main/res/drawable/ic_folder.xml' <<'TVFM_EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFF" android:pathData="M3,5h7l2,2h9v12H3z" />
+          </vector>
+          TVFM_EOF
+      - name: Write app/src/main/res/drawable/ic_image.xml
+        run: |
+          mkdir -p "$(dirname 'app/src/main/res/drawable/ic_image.xml')"
+          cat > 'app/src/main/res/drawable/ic_image.xml' <<'TVFM_EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFF" android:pathData="M3,4h18v16H3z" />
+              <path android:fillColor="#16202E" android:pathData="M5,18h14l-4.5,-6l-3.5,4.5l-2.5,-3z" />
+          </vector>
+          TVFM_EOF
+      - name: Write app/src/main/res/drawable/ic_paste.xml
+        run: |
+          mkdir -p "$(dirname 'app/src/main/res/drawable/ic_paste.xml')"
+          cat > 'app/src/main/res/drawable/ic_paste.xml' <<'TVFM_EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFF" android:pathData="M9,2h6v3h4v17H5V5h4z" />
+              <path android:fillColor="#16202E" android:pathData="M7,8v12h10V8z" />
+          </vector>
+          TVFM_EOF
+      - name: Write app/src/main/res/drawable/ic_phone.xml
+        run: |
+          mkdir -p "$(dirname 'app/src/main/res/drawable/ic_phone.xml')"
+          cat > 'app/src/main/res/drawable/ic_phone.xml' <<'TVFM_EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFF" android:pathData="M7,2h10v20H7z" />
+              <path android:fillColor="#16202E" android:pathData="M9,5v13h6V5z" />
+          </vector>
+          TVFM_EOF
+      - name: Write app/src/main/res/drawable/ic_send.xml
+        run: |
+          mkdir -p "$(dirname 'app/src/main/res/drawable/ic_send.xml')"
+          cat > 'app/src/main/res/drawable/ic_send.xml' <<'TVFM_EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFF" android:pathData="M12,3l6,6h-4v8h-4V9H6z M4,19h16v2H4z" />
+          </vector>
+          TVFM_EOF
+      - name: Write app/src/main/res/drawable/ic_storage.xml
+        run: |
+          mkdir -p "$(dirname 'app/src/main/res/drawable/ic_storage.xml')"
+          cat > 'app/src/main/res/drawable/ic_storage.xml' <<'TVFM_EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFF" android:pathData="M3,5h18v6H3z" />
+              <path android:fillColor="#FFFFFF" android:pathData="M3,13h18v6H3z" />
+              <path android:fillColor="#16202E" android:pathData="M6,7v2h2V7z" />
+              <path android:fillColor="#16202E" android:pathData="M6,15v2h2v-2z" />
+          </vector>
+          TVFM_EOF
+      - name: Write app/src/main/res/drawable/ic_text.xml
+        run: |
+          mkdir -p "$(dirname 'app/src/main/res/drawable/ic_text.xml')"
+          cat > 'app/src/main/res/drawable/ic_text.xml' <<'TVFM_EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFF" android:pathData="M5,3h14v18H5z" />
+              <path android:fillColor="#16202E" android:pathData="M8,7v2h8V7z" />
+              <path android:fillColor="#16202E" android:pathData="M8,11v2h8v-2z" />
+              <path android:fillColor="#16202E" android:pathData="M8,15v2h5v-2z" />
+          </vector>
+          TVFM_EOF
+      - name: Write app/src/main/res/drawable/ic_usb.xml
+        run: |
+          mkdir -p "$(dirname 'app/src/main/res/drawable/ic_usb.xml')"
+          cat > 'app/src/main/res/drawable/ic_usb.xml' <<'TVFM_EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFF" android:pathData="M8,3h8v5h2v13H6V8h2z" />
+              <path android:fillColor="#16202E" android:pathData="M10,5v3h4V5z" />
+          </vector>
+          TVFM_EOF
+      - name: Write app/src/main/res/drawable/ic_video.xml
+        run: |
+          mkdir -p "$(dirname 'app/src/main/res/drawable/ic_video.xml')"
+          cat > 'app/src/main/res/drawable/ic_video.xml' <<'TVFM_EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="24dp" android:height="24dp"
+              android:viewportWidth="24" android:viewportHeight="24">
+              <path android:fillColor="#FFFFFF" android:pathData="M3,5h18v14H3z" />
+              <path android:fillColor="#16202E" android:pathData="M10,8.5v7l6,-3.5z" />
+          </vector>
+          TVFM_EOF
       - name: Write app/src/main/res/drawable/icon.xml
         run: |
           mkdir -p "$(dirname 'app/src/main/res/drawable/icon.xml')"
@@ -1332,8 +1758,23 @@ jobs:
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="108dp" android:height="108dp"
               android:viewportWidth="24" android:viewportHeight="24">
-              <path android:fillColor="#FFC107" android:pathData="M3,5h7l2,2h9v12H3z" />
+              <path android:fillColor="#16202E" android:pathData="M2,2h20v20H2z" />
+              <path android:fillColor="#FFB547" android:pathData="M5,7h5l1.5,1.8H19V17H5z" />
           </vector>
+          TVFM_EOF
+      - name: Write app/src/main/res/values/theme.xml
+        run: |
+          mkdir -p "$(dirname 'app/src/main/res/values/theme.xml')"
+          cat > 'app/src/main/res/values/theme.xml' <<'TVFM_EOF'
+          <resources>
+              <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
+                  <item name="android:colorAccent">#4F9DFF</item>
+                  <item name="android:colorBackground">#0E141D</item>
+                  <item name="android:windowBackground">@android:color/black</item>
+                  <item name="android:statusBarColor">#0E141D</item>
+                  <item name="android:navigationBarColor">#0E141D</item>
+              </style>
+          </resources>
           TVFM_EOF
       - name: Write build.gradle.kts
         run: |
