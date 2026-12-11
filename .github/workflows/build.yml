@@ -15,19 +15,35 @@ jobs:
           plugins {
               id("com.android.application")
               id("org.jetbrains.kotlin.android")
-              id("org.jetbrains.kotlin.plugin.compose")
           }
           android {
               namespace = "com.example.tvfm"
               compileSdk = 35
               defaultConfig {
                   applicationId = "com.example.tvfm"
-                  minSdk = 23
+                  minSdk = 21
                   targetSdk = 35
-                  versionCode = 2
-                  versionName = "0.2"
+                  // Grows with every GitHub build, so a new APK installs over the old one.
+                  versionCode = 100 + (System.getenv("GITHUB_RUN_NUMBER")?.toInt() ?: 0)
+                  versionName = "0.3"
               }
-              buildFeatures { compose = true }
+              signingConfigs {
+                  create("fixed") {
+                      storeFile = rootProject.file("signing.keystore")
+                      storePassword = "tvfilemanager"
+                      keyAlias = "app"
+                      keyPassword = "tvfilemanager"
+                  }
+              }
+              buildTypes {
+                  release {
+                      signingConfig = signingConfigs.getByName("fixed")
+                      isMinifyEnabled = true
+                      isShrinkResources = true
+                      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+                  }
+              }
+              lint { checkReleaseBuilds = false }
               compileOptions {
                   sourceCompatibility = JavaVersion.VERSION_17
                   targetCompatibility = JavaVersion.VERSION_17
@@ -35,9 +51,6 @@ jobs:
               kotlinOptions { jvmTarget = "17" }
           }
           dependencies {
-              implementation(platform("androidx.compose:compose-bom:2024.12.01"))
-              implementation("androidx.compose.material3:material3")
-              implementation("androidx.activity:activity-compose:1.9.3")
               implementation("androidx.media3:media3-exoplayer:1.5.1")
               implementation("androidx.media3:media3-ui:1.5.1")
           }
@@ -62,504 +75,491 @@ jobs:
                   android:requestLegacyExternalStorage="true"
                   android:usesCleartextTraffic="true"
                   android:theme="@android:style/Theme.Material.NoActionBar">
-                  <activity
-                      android:name=".MainActivity"
-                      android:exported="true"
-                      android:configChanges="orientation|screenSize|keyboardHidden|keyboard|screenLayout">
+                  <activity android:name=".MainActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden|keyboard|screenLayout|smallestScreenSize|uiMode">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
                           <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
                       </intent-filter>
                   </activity>
+                  <activity android:name=".EditorActivity" android:configChanges="orientation|screenSize|keyboardHidden|keyboard|screenLayout|smallestScreenSize|uiMode" />
+                  <activity android:name=".PlayerActivity" android:configChanges="orientation|screenSize|keyboardHidden|keyboard|screenLayout|smallestScreenSize|uiMode" />
+                  <activity android:name=".AnalysisActivity" android:configChanges="orientation|screenSize|keyboardHidden|keyboard|screenLayout|smallestScreenSize|uiMode" />
+                  <activity android:name=".ReceiveActivity" android:configChanges="orientation|screenSize|keyboardHidden|keyboard|screenLayout|smallestScreenSize|uiMode" />
+                  <activity android:name=".SendActivity" android:configChanges="orientation|screenSize|keyboardHidden|keyboard|screenLayout|smallestScreenSize|uiMode" />
+                  <activity android:name=".FtpActivity" android:configChanges="orientation|screenSize|keyboardHidden|keyboard|screenLayout|smallestScreenSize|uiMode" />
               </application>
           </manifest>
           TVFM_EOF
-      - name: Write app/src/main/java/com/example/tvfm/Analysis.kt
+      - name: Write app/src/main/java/com/example/tvfm/AnalysisActivity.kt
         run: |
-          mkdir -p "$(dirname 'app/src/main/java/com/example/tvfm/Analysis.kt')"
-          cat > 'app/src/main/java/com/example/tvfm/Analysis.kt' <<'TVFM_EOF'
+          mkdir -p "$(dirname 'app/src/main/java/com/example/tvfm/AnalysisActivity.kt')"
+          cat > 'app/src/main/java/com/example/tvfm/AnalysisActivity.kt' <<'TVFM_EOF'
           package com.example.tvfm
 
+          import android.app.Activity
+          import android.os.Bundle
           import android.os.Environment
           import android.os.StatFs
-          import android.text.format.Formatter
-          import androidx.compose.foundation.focusable
-          import androidx.compose.foundation.layout.*
-          import androidx.compose.foundation.lazy.LazyColumn
-          import androidx.compose.foundation.lazy.items
-          import androidx.compose.material3.*
-          import androidx.compose.runtime.*
-          import androidx.compose.ui.Modifier
-          import androidx.compose.ui.platform.LocalContext
-          import androidx.compose.ui.unit.dp
-          import kotlinx.coroutines.Dispatchers
-          import kotlinx.coroutines.ensureActive
-          import kotlinx.coroutines.withContext
           import java.io.File
-
-          private class Report(val byType: List<Pair<String, Long>>, val largest: List<File>)
-
-          private fun category(ext: String) = when (ext) {
-              in VIDEO -> "ভিডিও"
-              "mp3", "aac", "flac", "wav", "ogg", "m4a" -> "অডিও"
-              "jpg", "jpeg", "png", "gif", "webp" -> "ছবি"
-              "apk" -> "APK"
-              in TEXT, "pdf", "doc", "docx" -> "ডকুমেন্ট"
-              else -> "অন্যান্য"
-          }
-
-          @Composable
-          fun AnalysisScreen() {
-              val context = LocalContext.current
-              val root = remember { Environment.getExternalStorageDirectory() }
-              val stat = remember { StatFs(root.path) }
-              val report by produceState<Report?>(null) {
-                  value = withContext(Dispatchers.IO) {
-                      val sizes = HashMap<String, Long>()
-                      val top = ArrayList<File>()
-                      for (f in root.walkTopDown()) {
-                          ensureActive()
-                          if (!f.isFile) continue
-                          val key = category(f.extension.lowercase())
-                          sizes[key] = (sizes[key] ?: 0L) + f.length()
-                          top.add(f)
-                          if (top.size > 200) { top.sortByDescending { it.length() }; top.subList(20, top.size).clear() }
-                      }
-                      Report(sizes.toList().sortedByDescending { it.second }, top.sortedByDescending { it.length() }.take(20))
-                  }
-              }
-              fun size(n: Long) = Formatter.formatFileSize(context, n)
-
-              LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                  item {
-                      Text("ইন্টারনাল স্টোরেজ: ${size(stat.totalBytes - stat.availableBytes)} / ${size(stat.totalBytes)}")
-                      LinearProgressIndicator(
-                          progress = { 1f - stat.availableBytes.toFloat() / stat.totalBytes },
-                          modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                      )
-                  }
-                  val r = report
-                  if (r == null) item { Text("স্ক্যান হচ্ছে…") } else {
-                      items(r.byType) { (name, bytes) -> Text("$name: ${size(bytes)}", Modifier.fillMaxWidth().tvFocus().focusable()) }
-                      item { Text("সবচেয়ে বড় ফাইল", style = MaterialTheme.typography.titleLarge) }
-                      items(r.largest) { Text("${size(it.length())}  ${it.absolutePath}", Modifier.fillMaxWidth().tvFocus().focusable()) }
-                  }
-              }
-          }
-          TVFM_EOF
-      - name: Write app/src/main/java/com/example/tvfm/Browser.kt
-        run: |
-          mkdir -p "$(dirname 'app/src/main/java/com/example/tvfm/Browser.kt')"
-          cat > 'app/src/main/java/com/example/tvfm/Browser.kt' <<'TVFM_EOF'
-          package com.example.tvfm
-
-          import android.content.Context
-          import android.os.storage.StorageManager
-          import android.text.format.Formatter
-          import android.widget.Toast
-          import androidx.activity.compose.BackHandler
-          import androidx.compose.foundation.border
-          import androidx.compose.foundation.clickable
-          import androidx.compose.foundation.horizontalScroll
-          import androidx.compose.foundation.layout.*
-          import androidx.compose.foundation.lazy.LazyColumn
-          import androidx.compose.foundation.lazy.items
-          import androidx.compose.foundation.rememberScrollState
-          import androidx.compose.material3.*
-          import androidx.compose.runtime.*
-          import androidx.compose.ui.Alignment
-          import androidx.compose.ui.Modifier
-          import androidx.compose.ui.focus.onFocusChanged
-          import androidx.compose.ui.graphics.Color
-          import androidx.compose.ui.platform.LocalContext
-          import androidx.compose.ui.unit.dp
-          import kotlinx.coroutines.Dispatchers
-          import kotlinx.coroutines.launch
-          import kotlinx.coroutines.withContext
-          import java.io.File
-
-          val VIDEO = setOf("mp4", "mkv", "avi", "webm", "mov", "ts", "m4v", "3gp")
-          val TEXT = setOf("txt", "log", "json", "xml", "srt", "md", "csv", "ini", "conf", "m3u", "html")
-
-          /** Visible highlight so the remote's focus position is easy to see. */
-          @Composable
-          fun Modifier.tvFocus(): Modifier {
-              var focused by remember { mutableStateOf(false) }
-              return onFocusChanged { focused = it.isFocused }
-                  .border(2.dp, if (focused) Color.White else Color.Transparent)
-          }
-
-          /** Internal storage plus any USB drive or SD card. */
-          fun volumes(context: Context): List<File> {
-              val internal = android.os.Environment.getExternalStorageDirectory()
-              val sm = context.getSystemService(StorageManager::class.java)
-              val others = context.getExternalFilesDirs(null).filterNotNull()
-                  .map { File(it.absolutePath.substringBefore("/Android/")) }
-              val usb = if (android.os.Build.VERSION.SDK_INT >= 30)
-                  sm.storageVolumes.mapNotNull { it.directory } else emptyList()
-              return (listOf(internal) + others + usb).distinctBy { it.absolutePath }
-          }
-
-          @Composable
-          fun BrowserScreen(
-              dir: File,
-              onDir: (File) -> Unit,
-              open: (Screen) -> Unit,
-              picked: List<File>,
-              onPicked: (List<File>) -> Unit,
-          ) {
-              val context = LocalContext.current
-              val scope = rememberCoroutineScope()
-              var version by remember { mutableIntStateOf(0) }
-              var selected by remember { mutableStateOf<File?>(null) }
-              var clip by remember { mutableStateOf<Pair<File, Boolean>?>(null) } // file, isMove
-              var nameFor by remember { mutableStateOf<String?>(null) } // "folder", "text", "rename"
-              var renameTarget by remember { mutableStateOf<File?>(null) }
-              var deleteTarget by remember { mutableStateOf<File?>(null) }
-              var busy by remember { mutableStateOf(false) }
-              val roots = remember { volumes(context) }
-              val files by produceState(emptyList<File>(), dir, version) {
-                  value = withContext(Dispatchers.IO) {
-                      dir.listFiles()?.sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase() })).orEmpty()
-                  }
-              }
-              fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-
-              BackHandler(roots.none { it == dir }) { dir.parentFile?.let(onDir) }
-
-              fun paste() {
-                  val (src, move) = clip ?: return
-                  val target = File(dir, src.name)
-                  if (target.exists()) return toast("একই নামে ফাইল আছে")
-                  if (dir.canonicalPath.startsWith(src.canonicalPath + File.separator)) return toast("ফোল্ডার নিজের ভেতরে রাখা যায় না")
-                  busy = true
-                  scope.launch {
-                      val ok = withContext(Dispatchers.IO) {
-                          runCatching {
-                              if (move && src.renameTo(target)) true
-                              else {
-                                  val copied = src.copyRecursively(target)
-                                  if (copied && move) src.deleteRecursively() else copied
-                              }
-                          }.getOrDefault(false)
-                      }
-                      busy = false
-                      clip = null
-                      version++
-                      toast(if (ok) "সম্পন্ন" else "ব্যর্থ হয়েছে")
-                  }
-              }
-
-              Column {
-                  Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                      roots.forEachIndexed { i, r ->
-                          Button(onClick = { onDir(r) }, Modifier.tvFocus()) { Text(if (i == 0) "ইন্টারনাল" else r.name) }
-                      }
-                      Button(onClick = { open(Screen.Analysis) }, Modifier.tvFocus()) { Text("স্টোরেজ") }
-                      Button(onClick = { open(Screen.Receive) }, Modifier.tvFocus()) { Text("ফাইল গ্রহণ") }
-                      Button(onClick = { open(Screen.Ftp) }, Modifier.tvFocus()) { Text("FTP সার্ভার") }
-                      if (picked.isNotEmpty()) {
-                          Button(onClick = { open(Screen.Send(picked.filter { it.isFile })) }, Modifier.tvFocus()) { Text("পাঠান (${picked.size})") }
-                          Button(onClick = { onPicked(emptyList()) }, Modifier.tvFocus()) { Text("বাছাই বাতিল") }
-                      }
-                      Button(onClick = { nameFor = "folder" }, Modifier.tvFocus()) { Text("+ ফোল্ডার") }
-                      Button(onClick = { nameFor = "text" }, Modifier.tvFocus()) { Text("+ টেক্সট") }
-                      if (clip != null) Button(onClick = ::paste, Modifier.tvFocus(), enabled = !busy) { Text("পেস্ট") }
-                  }
-                  Text(dir.absolutePath, Modifier.padding(vertical = 8.dp))
-                  if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                  LazyColumn(Modifier.fillMaxSize()) {
-                      items(files, key = { it.absolutePath }) { f ->
-                          Row(verticalAlignment = Alignment.CenterVertically) {
-                              Row(
-                                  Modifier.weight(1f).tvFocus().clickable {
-                                      val ext = f.extension.lowercase()
-                                      when {
-                                          f.isDirectory -> onDir(f)
-                                          ext in VIDEO -> open(Screen.Player(f))
-                                          ext in TEXT -> open(Screen.Editor(f))
-                                          else -> selected = f
-                                      }
-                                  }.padding(12.dp)
-                              ) {
-                                  Text((if (f in picked) "✅ " else if (f.isDirectory) "📁 " else "📄 ") + f.name, Modifier.weight(1f))
-                                  if (f.isFile) Text(Formatter.formatFileSize(context, f.length()))
-                              }
-                              TextButton(onClick = { selected = f }, Modifier.tvFocus()) { Text("⋮") }
-                          }
-                      }
-                  }
-              }
-
-              selected?.let { f ->
-                  AlertDialog(
-                      onDismissRequest = { selected = null },
-                      title = { Text(f.name) },
-                      text = {
-                          Column {
-                              @Composable
-                              fun action(label: String, run: () -> Unit) =
-                                  TextButton(onClick = { selected = null; run() }, Modifier.fillMaxWidth().tvFocus()) { Text(label) }
-                              action("কপি") { clip = f to false }
-                              action("মুভ") { clip = f to true }
-                              action("নাম বদলান") { renameTarget = f; nameFor = "rename" }
-                              action("মুছুন") { deleteTarget = f }
-                              if (f.isFile) {
-                                  action("টেক্সট হিসেবে খুলুন") { open(Screen.Editor(f)) }
-                                  action("অন্য ডিভাইসে পাঠান") { open(Screen.Send(listOf(f))) }
-                                  action(if (f in picked) "বাছাই থেকে সরান" else "বাছাইয়ে যোগ করুন") {
-                                      onPicked(if (f in picked) picked - f else picked + f)
-                                  }
-                              }
-                          }
-                      },
-                      confirmButton = {},
-                  )
-              }
-
-              deleteTarget?.let { f ->
-                  AlertDialog(
-                      onDismissRequest = { deleteTarget = null },
-                      title = { Text("মুছে ফেলবেন?") },
-                      text = { Text(f.name) },
-                      confirmButton = {
-                          TextButton(onClick = {
-                              deleteTarget = null
-                              busy = true
-                              scope.launch {
-                                  val ok = withContext(Dispatchers.IO) { f.deleteRecursively() }
-                                  busy = false
-                                  version++
-                                  if (!ok) toast("মোছা গেল না")
-                              }
-                          }) { Text("মুছুন") }
-                      },
-                      dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("বাতিল") } },
-                  )
-              }
-
-              nameFor?.let { mode ->
-                  var name by remember(mode) { mutableStateOf(if (mode == "rename") renameTarget?.name.orEmpty() else "") }
-                  AlertDialog(
-                      onDismissRequest = { nameFor = null },
-                      title = { Text("নাম দিন") },
-                      text = { OutlinedTextField(name, { name = it }, singleLine = true) },
-                      confirmButton = {
-                          TextButton(onClick = confirm@{
-                              nameFor = null
-                              if (name.isBlank() || '/' in name) return@confirm toast("নামটি সঠিক নয়")
-                              val target = File(dir, if (mode == "text" && '.' !in name) "$name.txt" else name)
-                              if (target.exists()) return@confirm toast("এই নামটি আছে")
-                              val ok = runCatching {
-                                  when (mode) {
-                                      "folder" -> target.mkdir()
-                                      "text" -> target.createNewFile()
-                                      else -> renameTarget!!.renameTo(target)
-                                  }
-                              }.getOrDefault(false)
-                              version++
-                              if (!ok) toast("ব্যর্থ হয়েছে")
-                          }) { Text("ঠিক আছে") }
-                      },
-                  )
-              }
-          }
-          TVFM_EOF
-      - name: Write app/src/main/java/com/example/tvfm/FtpServer.kt
-        run: |
-          mkdir -p "$(dirname 'app/src/main/java/com/example/tvfm/FtpServer.kt')"
-          cat > 'app/src/main/java/com/example/tvfm/FtpServer.kt' <<'TVFM_EOF'
-          package com.example.tvfm
-
-          // Small passive-mode FTP server (plain JVM code). FTP is not encrypted.
-
-          import java.io.File
-          import java.net.ServerSocket
-          import java.net.Socket
-          import java.text.SimpleDateFormat
-          import java.util.Collections
-          import java.util.Date
-          import java.util.Locale
-          import java.util.TimeZone
-          import java.util.concurrent.atomic.AtomicInteger
           import kotlin.concurrent.thread
 
-          class FtpServer(root: File, private val user: String, private val password: String, port: Int = 2121) {
-              private val root = root.canonicalFile
-              private val server = ServerSocket(port)
-              private val clients = Collections.synchronizedSet(HashSet<Socket>())
-              private val failures = AtomicInteger()
-              val port: Int get() = server.localPort
+          class AnalysisActivity : Activity() {
+              private fun category(ext: String) = when (ext) {
+                  in VIDEO -> "Videos"
+                  "mp3", "aac", "flac", "wav", "ogg", "m4a" -> "Audio"
+                  "jpg", "jpeg", "png", "gif", "webp" -> "Images"
+                  "apk" -> "APK files"
+                  in TEXT, "pdf", "doc", "docx" -> "Documents"
+                  else -> "Other"
+              }
 
-              fun start() {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val storage = Environment.getExternalStorageDirectory()
+                  val stat = StatFs(storage.path)
+                  val root = column()
+                  root.label("Used ${size(stat.totalBytes - stat.availableBytes)} of ${size(stat.totalBytes)}", 20f)
+                  val status = root.label("Scanning…")
+                  val (view, rows) = root.list()
+                  setContentView(root)
+                  view.requestFocus()
+
                   thread {
-                      while (!server.isClosed) {
-                          val socket = runCatching { server.accept() }.getOrNull() ?: continue
-                          if (clients.size >= 8) { socket.close(); continue }
-                          clients.add(socket)
-                          thread {
-                              runCatching { Session(socket).run() }
-                              clients.remove(socket)
-                              runCatching { socket.close() }
+                      val totals = HashMap<String, Long>()
+                      var largest = ArrayList<Pair<Long, File>>()
+                      for (f in storage.walkTopDown()) {
+                          if (isDestroyed) return@thread
+                          if (!f.isFile) continue
+                          val bytes = f.length()
+                          val key = category(f.extension.lowercase())
+                          totals[key] = (totals[key] ?: 0L) + bytes
+                          largest.add(bytes to f)
+                          if (largest.size > 200) largest = ArrayList(largest.sortedByDescending { it.first }.take(20))
+                      }
+                      val lines = totals.toList().sortedByDescending { it.second }.map { "${it.first}: ${size(it.second)}" } +
+                          "Largest files" +
+                          largest.sortedByDescending { it.first }.take(20).map { "${size(it.first)}  ${it.second.absolutePath}" }
+                      ui {
+                          status.text = "Scan complete"
+                          rows.addAll(lines)
+                      }
+                  }
+              }
+          }
+          TVFM_EOF
+      - name: Write app/src/main/java/com/example/tvfm/EditorActivity.kt
+        run: |
+          mkdir -p "$(dirname 'app/src/main/java/com/example/tvfm/EditorActivity.kt')"
+          cat > 'app/src/main/java/com/example/tvfm/EditorActivity.kt' <<'TVFM_EOF'
+          package com.example.tvfm
+
+          import android.app.Activity
+          import android.os.Bundle
+          import android.text.InputType
+          import android.view.Gravity
+          import android.widget.EditText
+          import android.widget.LinearLayout
+          import java.io.File
+          import java.nio.ByteBuffer
+
+          private const val MAX_EDIT_BYTES = 200 * 1024
+
+          class EditorActivity : Activity() {
+              private var input: EditText? = null
+              private var saved = ""
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val file = File(intent.getStringExtra("path") ?: return finish())
+                  // Only valid UTF-8 is opened, so saving cannot damage a binary file.
+                  val original = runCatching {
+                      require(file.length() <= MAX_EDIT_BYTES)
+                      Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(file.readBytes())).toString()
+                  }.getOrNull()
+
+                  val root = column()
+                  val bar = LinearLayout(this)
+                  bar.button("Back") { leave() }
+                  if (original != null) bar.button("Save") {
+                      val text = input?.text.toString()
+                      val ok = runCatching { file.writeText(text) }.isSuccess
+                      if (ok) saved = text
+                      toast(if (ok) "Saved" else "Could not save")
+                  }
+                  root.addView(bar)
+                  root.label(file.name)
+                  if (original == null) {
+                      root.label("Cannot open: larger than 200 KB or not plain text.")
+                  } else {
+                      saved = original
+                      val edit = EditText(this)
+                      edit.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                          InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                      edit.gravity = Gravity.TOP
+                      edit.setText(original)
+                      root.addView(edit, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+                      input = edit
+                  }
+                  setContentView(root)
+              }
+
+              private fun leave() {
+                  val text = input?.text?.toString()
+                  if (text != null && text != saved) confirm("Leave without saving?", "Your changes will be lost.") { finish() }
+                  else finish()
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onBackPressed() = leave()
+          }
+          TVFM_EOF
+      - name: Write app/src/main/java/com/example/tvfm/FtpActivity.kt
+        run: |
+          mkdir -p "$(dirname 'app/src/main/java/com/example/tvfm/FtpActivity.kt')"
+          cat > 'app/src/main/java/com/example/tvfm/FtpActivity.kt' <<'TVFM_EOF'
+          package com.example.tvfm
+
+          import android.app.Activity
+          import android.content.Context
+          import android.os.Bundle
+          import android.text.InputType
+          import android.view.WindowManager
+          import android.widget.ArrayAdapter
+          import android.widget.EditText
+          import android.widget.LinearLayout
+          import android.widget.ProgressBar
+          import android.widget.ScrollView
+          import android.widget.TextView
+          import java.util.concurrent.Executors
+
+          /** Connects to an FTP server running on a phone and copies files to this device. */
+          class FtpActivity : Activity() {
+              // One background thread: an FTP connection can only do one thing at a time.
+              private val worker = Executors.newSingleThreadExecutor()
+              @Volatile private var client: FtpClient? = null
+              private var startDir = "/"
+              private var dir = "/"
+              private var files: List<RemoteFile> = emptyList()
+              private var busy = false
+              private var rows: ArrayAdapter<String>? = null
+              private lateinit var status: TextView
+              private lateinit var bar: ProgressBar
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  showForm()
+              }
+
+              private fun showForm(message: String = "") {
+                  rows = null
+                  busy = false
+                  val saved = getSharedPreferences("ftp", Context.MODE_PRIVATE)
+                  val root = column()
+                  root.label("Phone FTP", 24f)
+                  root.label("Start an FTP server app on your phone, then enter what it shows.")
+                  fun field(hint: String, value: String, type: Int = InputType.TYPE_CLASS_TEXT) = EditText(this).also {
+                      it.hint = hint
+                      it.setSingleLine()
+                      it.inputType = type
+                      it.setText(value)
+                      root.addView(it)
+                  }
+                  val host = field("IP address, e.g. 192.168.0.5", saved.getString("host", "").orEmpty(),
+                      InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+                  val port = field("Port", saved.getString("port", "2121").orEmpty(), InputType.TYPE_CLASS_NUMBER)
+                  val user = field("User (empty if none)", saved.getString("user", "").orEmpty())
+                  val password = field("Password", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+                  root.button("Connect") {
+                      val address = host.text.toString().trim().removePrefix("ftp://").trimEnd('/')
+                      val ip = address.substringBefore(':')
+                      val number = address.substringAfter(':', port.text.toString()).toIntOrNull()
+                      if (ip.isEmpty() || number == null || number !in 1..65535) toast("Check the address and port")
+                      else {
+                          saved.edit().putString("host", ip).putString("port", number.toString())
+                              .putString("user", user.text.toString()).apply()
+                          connect(ip, number, user.text.toString(), password.text.toString())
+                      }
+                  }
+                  status = root.label(message)
+                  setContentView(ScrollView(this).apply { addView(root) })
+              }
+
+              private fun connect(host: String, port: Int, user: String, password: String) {
+                  if (busy) return
+                  busy = true
+                  status.text = "Connecting…"
+                  worker.execute {
+                      val result = runCatching {
+                          val ftp = FtpClient(host, port, user, password)
+                          client = ftp
+                          val start = ftp.currentDir()
+                          start to ftp.list(start)
+                      }
+                      ui {
+                          busy = false
+                          result.onSuccess { (start, list) ->
+                              startDir = start
+                              showList()
+                              show(start, list)
+                          }.onFailure {
+                              disconnect()
+                              status.text = "Could not connect: ${it.message}"
                           }
                       }
                   }
               }
 
-              fun stop() {
-                  server.close()
-                  synchronized(clients) { clients.forEach { runCatching { it.close() } } }
+              private fun showList() {
+                  val root = column()
+                  status = root.label("")
+                  bar = root.progressBar()
+                  val buttons = LinearLayout(this)
+                  buttons.button("Disconnect") { disconnect(); showForm() }
+                  root.addView(buttons)
+                  val (view, adapter) = root.list()
+                  rows = adapter
+                  view.setOnItemClickListener { _, _, position, _ ->
+                      val file = files.getOrNull(position) ?: return@setOnItemClickListener
+                      val path = dir.trimEnd('/') + "/" + file.name
+                      if (file.isDir) open(path)
+                      else confirm("Download to this device?", file.name) { download(path, file) }
+                  }
+                  setContentView(root)
+                  view.requestFocus()
               }
 
-              private inner class Session(private val control: Socket) {
-                  private val input = control.getInputStream().bufferedReader(Charsets.UTF_8)
-                  private val output = control.getOutputStream()
-                  private var loggedIn = false
-                  private var name = ""
-                  private var cwd = "/"
-                  private var passive: ServerSocket? = null
-                  private var renameFrom: File? = null
+              private fun show(path: String, list: List<RemoteFile>) {
+                  dir = path
+                  files = list
+                  status.text = path
+                  rows?.clear()
+                  rows?.addAll(list.map {
+                      if (it.isDir) "[ ${it.name} ]" else if (it.size >= 0) "${it.name}    ${size(it.size)}" else it.name
+                  })
+              }
 
-                  private fun reply(line: String) {
-                      output.write("$line\r\n".toByteArray(Charsets.UTF_8))
-                      output.flush()
-                  }
-
-                  /** Turns a client path into a clean virtual path; ".." can never go above "/". */
-                  private fun virtual(arg: String): String {
-                      val parts = ArrayList<String>()
-                      val full = if (arg.startsWith("/")) arg else "$cwd/$arg"
-                      for (p in full.split('/')) when (p) {
-                          "", "." -> {}
-                          ".." -> parts.removeLastOrNull()
-                          else -> parts.add(p)
-                      }
-                      return "/" + parts.joinToString("/")
-                  }
-
-                  private fun real(arg: String) = File(root, virtual(arg).removePrefix("/"))
-
-                  private fun transfer(block: (Socket) -> Unit) {
-                      val listener = passive ?: return reply("425 Use PASV first")
-                      passive = null
-                      listener.use {
-                          reply("150 Opening data connection")
-                          val ok = runCatching {
-                              it.accept().use { data ->
-                                  check(data.inetAddress == control.inetAddress)
-                                  block(data)
-                              }
-                          }.isSuccess
-                          reply(if (ok) "226 Transfer complete" else "426 Transfer failed")
+              private fun open(path: String) {
+                  val ftp = client ?: return
+                  if (busy) return
+                  busy = true
+                  status.text = "Loading…"
+                  worker.execute {
+                      val result = runCatching { ftp.list(path) }
+                      ui {
+                          busy = false
+                          result.onSuccess { show(path, it) }.onFailure { lost(it) }
                       }
                   }
+              }
 
-                  private fun openPassive(): Int {
-                      passive?.close()
-                      val s = ServerSocket(0, 1, control.localAddress)
-                      s.soTimeout = 15_000
-                      passive = s
-                      return s.localPort
-                  }
-
-                  private fun listLine(f: File): String {
-                      val type = if (f.isDirectory) "d" else "-"
-                      val date = SimpleDateFormat("MMM dd  yyyy", Locale.US).format(Date(f.lastModified()))
-                      return "${type}rw-r--r-- 1 tv tv ${f.length()} $date ${f.name}\r\n"
-                  }
-
-                  private fun done(ok: Boolean) = reply(if (ok) "250 OK" else "550 Failed")
-
-                  fun run() {
-                      control.soTimeout = 300_000
-                      reply("220 TV File Manager FTP")
-                      try {
-                          while (true) {
-                              val line = input.readLine() ?: break
-                              val cmd = line.substringBefore(' ').uppercase(Locale.US)
-                              val arg = line.substringAfter(' ', "")
-                              if (cmd == "QUIT") { reply("221 Bye"); break }
-                              if (!handle(cmd, arg)) break
-                          }
-                      } finally {
-                          passive?.close()
-                      }
-                  }
-
-                  private fun handle(cmd: String, arg: String): Boolean {
-                      when (cmd) {
-                          "USER" -> { name = arg; loggedIn = false; reply("331 Password required") }
-                          "PASS" -> {
-                              if (failures.get() >= 10) { reply("421 Too many wrong passwords"); return false }
-                              loggedIn = name == user && arg == password
-                              if (!loggedIn) { failures.incrementAndGet(); Thread.sleep(1000) }
-                              reply(if (loggedIn) "230 Logged in" else "530 Wrong login")
-                          }
-                          "FEAT" -> reply("211-Features\r\n UTF8\r\n SIZE\r\n MDTM\r\n EPSV\r\n211 End")
-                          "SYST" -> reply("215 UNIX Type: L8")
-                          "OPTS" -> reply("200 OK")
-                          "NOOP" -> reply("200 OK")
-                          else -> if (!loggedIn) reply("530 Log in first") else command(cmd, arg)
-                      }
-                      return true
-                  }
-
-                  private fun command(cmd: String, arg: String) {
-                      when (cmd) {
-                          "PWD", "XPWD" -> reply("257 \"${cwd.replace("\"", "\"\"")}\"")
-                          "CWD" -> if (real(arg).isDirectory) { cwd = virtual(arg); reply("250 OK") } else reply("550 No such folder")
-                          "CDUP" -> { cwd = virtual(".."); reply("250 OK") }
-                          "TYPE" -> reply("200 OK") // bytes are always sent unchanged
-                          "PASV" -> {
-                              val p = openPassive()
-                              val host = control.localAddress.hostAddress.orEmpty().replace('.', ',')
-                              reply("227 Entering Passive Mode ($host,${p / 256},${p % 256})")
-                          }
-                          "EPSV" -> reply("229 Entering Extended Passive Mode (|||${openPassive()}|)")
-                          "LIST", "NLST" -> {
-                              val target = real(if (arg.startsWith("-")) "" else arg)
-                              transfer { data ->
-                                  val files = if (target.isDirectory) target.listFiles().orEmpty().toList() else listOf(target)
-                                  val out = data.getOutputStream()
-                                  files.forEach {
-                                      out.write((if (cmd == "NLST") "${it.name}\r\n" else listLine(it)).toByteArray(Charsets.UTF_8))
-                                  }
-                                  out.flush()
+              private fun download(path: String, file: RemoteFile) {
+                  val ftp = client ?: return
+                  if (busy) return
+                  busy = true
+                  status.text = "Downloading ${file.name}…"
+                  bar.progress = 0
+                  val folder = downloads()
+                  worker.execute {
+                      var shown = -1
+                      val result = runCatching {
+                          check(file.size <= folder.usableSpace) { "Not enough space" }
+                          ftp.download(path, file, folder) { fraction ->
+                              val value = (fraction * 1000).toInt()
+                              if (value != shown) {
+                                  shown = value
+                                  ui { bar.progress = value }
                               }
                           }
-                          "RETR" -> {
-                              val f = real(arg)
-                              if (!f.isFile) reply("550 No such file")
-                              else transfer { data -> f.inputStream().use { it.copyTo(data.getOutputStream()) } }
-                          }
-                          "STOR" -> {
-                              val f = real(arg)
-                              if (f.isDirectory || f.parentFile?.isDirectory != true) reply("550 Cannot write there")
-                              else transfer { data -> f.outputStream().use { data.getInputStream().copyTo(it) } }
-                          }
-                          "SIZE" -> real(arg).let { reply(if (it.isFile) "213 ${it.length()}" else "550 No such file") }
-                          "MDTM" -> real(arg).let {
-                              val format = SimpleDateFormat("yyyyMMddHHmmss", Locale.US)
-                              format.timeZone = TimeZone.getTimeZone("UTC")
-                              reply(if (it.exists()) "213 ${format.format(Date(it.lastModified()))}" else "550 Not found")
-                          }
-                          "DELE" -> real(arg).let { done(it.isFile && it.delete()) }
-                          "MKD", "XMKD" -> reply(if (real(arg).mkdir()) "257 Created" else "550 Failed")
-                          "RMD", "XRMD" -> real(arg).let { done(it != root && it.isDirectory && it.delete()) }
-                          "RNFR" -> {
-                              renameFrom = real(arg).takeIf { it.exists() && it != root }
-                              reply(if (renameFrom != null) "350 Ready" else "550 Not found")
-                          }
-                          "RNTO" -> {
-                              val from = renameFrom
-                              renameFrom = null
-                              val to = real(arg)
-                              done(from != null && !to.exists() && from.renameTo(to))
-                          }
-                          else -> reply("502 Not supported")
+                      }
+                      ui {
+                          busy = false
+                          result.onSuccess { status.text = "Saved to Download: ${it.name}" }.onFailure { lost(it) }
                       }
                   }
+              }
+
+              /** After an error the connection state is unknown, so start again. */
+              private fun lost(error: Throwable) {
+                  disconnect()
+                  showForm("Error: ${error.message}")
+              }
+
+              private fun disconnect() {
+                  client?.close()
+                  client = null
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onBackPressed() {
+                  when {
+                      rows == null -> finish()
+                      dir.trimEnd('/') == startDir.trimEnd('/') -> { disconnect(); showForm() }
+                      else -> open(dir.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" })
+                  }
+              }
+
+              override fun onDestroy() {
+                  super.onDestroy()
+                  disconnect()
+                  worker.shutdown()
+              }
+          }
+          TVFM_EOF
+      - name: Write app/src/main/java/com/example/tvfm/FtpClient.kt
+        run: |
+          mkdir -p "$(dirname 'app/src/main/java/com/example/tvfm/FtpClient.kt')"
+          cat > 'app/src/main/java/com/example/tvfm/FtpClient.kt' <<'TVFM_EOF'
+          package com.example.tvfm
+
+          // Small passive-mode FTP client (plain JVM code), used to fetch files from a phone's FTP server.
+
+          import java.io.Closeable
+          import java.io.File
+          import java.io.InputStream
+          import java.net.InetSocketAddress
+          import java.net.Socket
+
+          data class RemoteFile(val name: String, val isDir: Boolean, val size: Long)
+
+          private val UNIX_LINE =
+              Regex("""^([-dl])\S{9,}\s+(?:\d+\s+)?\S+\s+(?:\S+\s+)?(\d+)\s+[A-Za-z]{3}\s+\d{1,2}\s+[\d:]{4,5}\s(.+)$""")
+
+          fun parseListLine(line: String): RemoteFile? {
+              val match = UNIX_LINE.find(line) ?: return null
+              val (type, size, name) = match.destructured
+              if (name == "." || name == ".." || type == "l") return null
+              return RemoteFile(name, type == "d", size.toLong())
+          }
+
+          fun parseMlsdLine(line: String): RemoteFile? {
+              val name = line.substringAfter(' ', "")
+              val facts = line.substringBefore(' ').split(';').filter { '=' in it }
+                  .associate { it.substringBefore('=').lowercase() to it.substringAfter('=') }
+              val type = facts["type"]?.lowercase()
+              if (name.isEmpty() || (type != "file" && type != "dir")) return null
+              return RemoteFile(name, type == "dir", facts["size"]?.toLongOrNull() ?: -1)
+          }
+
+          class FtpClient(host: String, port: Int, user: String, password: String) : Closeable {
+              private val control = Socket()
+              private val input: InputStream
+
+              init {
+                  try {
+                      control.connect(InetSocketAddress(host, port), 8000)
+                      control.soTimeout = 20_000
+                      input = control.getInputStream().buffered()
+                      expect(reply(), 220)
+                      var answer = command("USER ${user.ifEmpty { "anonymous" }}")
+                      if (answer.first == 331) answer = command("PASS $password")
+                      expect(answer, 230)
+                      command("OPTS UTF8 ON")
+                      expect(command("TYPE I"), 200)
+                  } catch (e: Exception) {
+                      control.close()
+                      throw e
+                  }
+              }
+
+              private fun readLine(): String {
+                  val bytes = java.io.ByteArrayOutputStream()
+                  while (true) {
+                      val b = input.read()
+                      check(b >= 0) { "Connection closed" }
+                      if (b == '\n'.code) break
+                      if (b != '\r'.code) bytes.write(b)
+                  }
+                  return String(bytes.toByteArray(), Charsets.UTF_8)
+              }
+
+              private fun reply(): Pair<Int, String> {
+                  var line = readLine()
+                  val code = line.take(3)
+                  if (line.length > 3 && line[3] == '-') {
+                      while (!line.startsWith("$code ")) line = readLine()
+                  }
+                  return (code.toIntOrNull() ?: error("Bad reply: $line")) to line.drop(4)
+              }
+
+              private fun command(text: String): Pair<Int, String> {
+                  require('\r' !in text && '\n' !in text)
+                  control.getOutputStream().apply {
+                      write("$text\r\n".toByteArray(Charsets.UTF_8))
+                      flush()
+                  }
+                  return reply()
+              }
+
+              private fun expect(answer: Pair<Int, String>, vararg codes: Int) {
+                  check(answer.first in codes) { "${answer.first} ${answer.second}" }
+              }
+
+              private fun dataSocket(): Socket {
+                  val answer = command("PASV")
+                  expect(answer, 227)
+                  val numbers = Regex("""(\d+),(\d+),(\d+),(\d+),(\d+),(\d+)""").find(answer.second)
+                      ?.groupValues?.drop(1)?.map { it.toInt() } ?: error("Bad PASV reply")
+                  val socket = Socket()
+                  // Connect to the same host as the control connection; some servers report a wrong address.
+                  socket.connect(InetSocketAddress(control.inetAddress, numbers[4] * 256 + numbers[5]), 8000)
+                  socket.soTimeout = 30_000
+                  return socket
+              }
+
+              fun currentDir(): String {
+                  val answer = command("PWD")
+                  expect(answer, 257)
+                  return answer.second.substringAfter('"').substringBeforeLast('"').replace("\"\"", "\"")
+              }
+
+              fun list(path: String): List<RemoteFile> {
+                  expect(command("CWD $path"), 250)
+                  return listWith("MLSD", ::parseMlsdLine) ?: listWith("LIST", ::parseListLine) ?: error("Cannot list folder")
+              }
+
+              private fun listWith(verb: String, parse: (String) -> RemoteFile?): List<RemoteFile>? = dataSocket().use { data ->
+                  val start = command(verb)
+                  if (start.first !in 100..199) return@use null
+                  val lines = data.getInputStream().bufferedReader(Charsets.UTF_8).readLines()
+                  expect(reply(), 226, 250)
+                  lines.mapNotNull(parse).sortedWith(compareBy<RemoteFile>({ !it.isDir }, { it.name.lowercase() }))
+              }
+
+              /** Downloads into [folder] without overwriting anything. */
+              fun download(path: String, file: RemoteFile, folder: File, onProgress: (Float) -> Unit = {}): File {
+                  val name = File(file.name).name
+                  require(name.isNotEmpty() && name != "." && name != "..")
+                  val part = File.createTempFile("ftp", ".part", folder)
+                  try {
+                      var received = 0L
+                      dataSocket().use { data ->
+                          expect(command("RETR $path"), 125, 150)
+                          val source = data.getInputStream()
+                          part.outputStream().use { out ->
+                              val buffer = ByteArray(64 * 1024)
+                              while (true) {
+                                  val n = source.read(buffer)
+                                  if (n < 0) break
+                                  out.write(buffer, 0, n)
+                                  received += n
+                                  if (file.size > 0) onProgress(received.toFloat() / file.size)
+                              }
+                          }
+                      }
+                      expect(reply(), 226, 250)
+                      check(file.size < 0 || received == file.size) { "Incomplete download" }
+                      val target = freeName(folder, name)
+                      check(part.renameTo(target))
+                      return target
+                  } finally {
+                      part.delete() // no effect after a successful rename
+                  }
+              }
+
+              override fun close() {
+                  control.close()
               }
           }
           TVFM_EOF
@@ -570,96 +570,259 @@ jobs:
           package com.example.tvfm
 
           import android.Manifest
+          import android.app.Activity
+          import android.app.AlertDialog
           import android.content.Intent
           import android.content.pm.PackageManager
           import android.net.Uri
           import android.os.Build
           import android.os.Bundle
           import android.os.Environment
+          import android.os.storage.StorageManager
           import android.provider.Settings
-          import android.widget.Toast
-          import androidx.activity.ComponentActivity
-          import androidx.activity.compose.BackHandler
-          import androidx.activity.compose.setContent
-          import androidx.activity.result.contract.ActivityResultContracts
-          import androidx.compose.foundation.layout.*
-          import androidx.compose.material3.*
-          import androidx.compose.runtime.*
-          import androidx.compose.ui.Modifier
-          import androidx.compose.ui.unit.dp
+          import android.view.KeyEvent
+          import android.view.View
+          import android.widget.ArrayAdapter
+          import android.widget.Button
+          import android.widget.HorizontalScrollView
+          import android.widget.LinearLayout
+          import android.widget.ListView
+          import android.widget.TextView
           import java.io.File
+          import kotlin.concurrent.thread
 
-          sealed interface Screen {
-              data object Browser : Screen
-              data object Analysis : Screen
-              data object Receive : Screen
-              data object Ftp : Screen
-              data class Send(val files: List<File>) : Screen
-              data class Editor(val file: File) : Screen
-              data class Player(val file: File) : Screen
-          }
+          class MainActivity : Activity() {
+              private var dir: File = Environment.getExternalStorageDirectory()
+              private var files: List<File> = emptyList()
+              private val picked = LinkedHashSet<File>() // files chosen for sending
+              private var clip: File? = null
+              private var clipMove = false
+              private var busy = false
+              private var generation = 0
+              private var roots: List<File> = emptyList()
+              private var listView: ListView? = null
+              private var adapter: ArrayAdapter<String>? = null
+              private lateinit var path: TextView
+              private lateinit var pasteButton: Button
+              private lateinit var sendButton: Button
 
-          class MainActivity : ComponentActivity() {
-              private var granted by mutableStateOf(false)
+              private fun hasAccess() = when {
+                  Build.VERSION.SDK_INT >= 30 -> Environment.isExternalStorageManager()
+                  Build.VERSION.SDK_INT >= 23 ->
+                      checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+                  else -> true
+              }
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-                  setContent {
-                      MaterialTheme(colorScheme = darkColorScheme()) {
-                          Surface(Modifier.fillMaxSize()) {
-                              if (granted) App() else Column(Modifier.padding(48.dp)) {
-                                  Text("সব ফাইল দেখতে স্টোরেজ অনুমতি দরকার।")
-                                  Spacer(Modifier.height(16.dp))
-                                  Button(onClick = ::askPermission) { Text("অনুমতি দিন") }
-                              }
-                          }
-                      }
-                  }
+                  savedInstanceState?.getString("dir")?.let { dir = File(it) }
+              }
+
+              override fun onSaveInstanceState(outState: Bundle) {
+                  super.onSaveInstanceState(outState)
+                  outState.putString("dir", dir.absolutePath)
               }
 
               override fun onResume() {
                   super.onResume()
-                  granted = if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
-                  else checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+                  when {
+                      !hasAccess() -> showPermission()
+                      listView == null -> showBrowser()
+                      else -> refresh()
+                  }
               }
 
-              private val storagePermission =
-                  registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
-
-              private fun askPermission() {
-                  if (Build.VERSION.SDK_INT < 30) {
-                      storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                      return
-                  }
-                  val intents = listOf(
-                      Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")),
-                      Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
-                  )
-                  for (i in intents) {
-                      if (runCatching { startActivity(i) }.isSuccess) return
-                  }
-                  Toast.makeText(this, "সেটিংস খোলা গেল না। README-র adb কমান্ড ব্যবহার করুন।", Toast.LENGTH_LONG).show()
+              override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+                  if (hasAccess()) showBrowser()
               }
-          }
 
-          @Composable
-          fun App() {
-              var screen by remember { mutableStateOf<Screen>(Screen.Browser) }
-              var dir by remember { mutableStateOf(Environment.getExternalStorageDirectory()) }
-              var picked by remember { mutableStateOf(emptyList<File>()) } // files chosen for sending
-              val back = { screen = Screen.Browser }
-              // The editor handles Back itself so unsaved text is not lost.
-              BackHandler(screen != Screen.Browser && screen !is Screen.Editor) { back() }
-              Box(Modifier.fillMaxSize().padding(24.dp)) {
-                  when (val s = screen) {
-                      Screen.Browser -> BrowserScreen(dir, { dir = it }, { screen = it }, picked, { picked = it })
-                      Screen.Analysis -> AnalysisScreen()
-                      Screen.Receive -> ReceiveScreen()
-                      is Screen.Send -> SendScreen(s.files, back)
-                      Screen.Ftp -> FtpScreen()
-                      is Screen.Editor -> EditorScreen(s.file, back)
-                      is Screen.Player -> PlayerScreen(s.file)
+              private fun showPermission() {
+                  listView = null
+                  val root = column()
+                  root.label("Storage permission is needed to show your files.", 18f)
+                  root.button("Allow access") { requestAccess() }.requestFocus()
+                  setContentView(root)
+              }
+
+              private fun requestAccess() {
+                  if (Build.VERSION.SDK_INT >= 30) {
+                      val intents = listOf(
+                          Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")),
+                          Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+                      )
+                      for (i in intents) {
+                          if (runCatching { startActivity(i) }.isSuccess) return
+                      }
+                      toast("Settings could not be opened. Use the adb command in the README.")
+                  } else if (Build.VERSION.SDK_INT >= 23) {
+                      requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 1)
                   }
+              }
+
+              /** Internal storage plus any USB drive or SD card. */
+              private fun volumes(): List<File> {
+                  val internal = Environment.getExternalStorageDirectory()
+                  val others = getExternalFilesDirs(null).filterNotNull()
+                      .map { File(it.absolutePath.substringBefore("/Android/")) }
+                  val usb = if (Build.VERSION.SDK_INT >= 30) {
+                      (getSystemService(STORAGE_SERVICE) as StorageManager).storageVolumes.mapNotNull { it.directory }
+                  } else {
+                      File("/storage").listFiles().orEmpty().filter { it.name != "emulated" && it.name != "self" && it.canRead() }
+                  }
+                  return (listOf(internal) + others + usb).distinctBy { it.absolutePath }
+              }
+
+              private fun showBrowser() {
+                  roots = volumes()
+                  val root = column()
+                  val bar = LinearLayout(this)
+                  roots.forEachIndexed { i, r -> bar.button(if (i == 0) "Internal" else r.name) { open(r) } }
+                  bar.button("Storage") { startActivity(Intent(this, AnalysisActivity::class.java)) }
+                  bar.button("Receive") { startActivity(Intent(this, ReceiveActivity::class.java)) }
+                  bar.button("Phone FTP") { startActivity(Intent(this, FtpActivity::class.java)) }
+                  bar.button("New folder") { create(true) }
+                  bar.button("New text") { create(false) }
+                  pasteButton = bar.button("Paste") { paste() }
+                  sendButton = bar.button("Send") { send(picked.toList()) }
+                  root.addView(HorizontalScrollView(this).apply { addView(bar) })
+                  path = root.label("")
+                  val (view, rows) = root.list()
+                  listView = view
+                  adapter = rows
+                  view.setOnItemClickListener { _, _, position, _ -> files.getOrNull(position)?.let { click(it) } }
+                  view.setOnItemLongClickListener { _, _, position, _ -> files.getOrNull(position)?.let { menu(it) }; true }
+                  setContentView(root)
+                  view.requestFocus()
+                  refresh()
+              }
+
+              private fun open(folder: File) {
+                  dir = folder
+                  refresh()
+              }
+
+              private fun refresh() {
+                  val target = dir
+                  val current = ++generation
+                  picked.retainAll { it.exists() }
+                  pasteButton.visibility = if (clip != null) View.VISIBLE else View.GONE
+                  sendButton.visibility = if (picked.isEmpty()) View.GONE else View.VISIBLE
+                  sendButton.text = "Send (${picked.size})"
+                  path.text = "${target.absolutePath}   (hold OK for options)"
+                  thread {
+                      val found = target.listFiles()
+                          ?.sortedWith(compareBy<File>({ !it.isDirectory }, { it.name.lowercase() })).orEmpty()
+                      val names = found.map {
+                          val mark = if (it in picked) "✓ " else ""
+                          if (it.isDirectory) "$mark[ ${it.name} ]" else "$mark${it.name}    ${size(it.length())}"
+                      }
+                      ui {
+                          if (current != generation) return@ui
+                          files = found
+                          adapter?.clear()
+                          adapter?.addAll(names)
+                      }
+                  }
+              }
+
+              private fun click(f: File) {
+                  val ext = f.extension.lowercase()
+                  when {
+                      f.isDirectory -> open(f)
+                      ext in VIDEO -> startActivity(Intent(this, PlayerActivity::class.java).putExtra("path", f.absolutePath))
+                      ext in TEXT -> edit(f)
+                      else -> menu(f)
+                  }
+              }
+
+              private fun edit(f: File) = startActivity(Intent(this, EditorActivity::class.java).putExtra("path", f.absolutePath))
+
+              private fun send(list: List<File>) {
+                  val paths = list.filter { it.isFile }.map { it.absolutePath }.toTypedArray()
+                  if (paths.isNotEmpty()) startActivity(Intent(this, SendActivity::class.java).putExtra("paths", paths))
+              }
+
+              private fun menu(f: File) {
+                  val actions = ArrayList<Pair<String, () -> Unit>>()
+                  actions.add("Copy" to { clip = f; clipMove = false; refresh() })
+                  actions.add("Move" to { clip = f; clipMove = true; refresh() })
+                  actions.add("Rename" to { rename(f) })
+                  actions.add("Delete" to { confirm("Delete?", f.name) { work { f.deleteRecursively() } } })
+                  if (f.isFile) {
+                      actions.add("Open as text" to { edit(f) })
+                      actions.add("Send to another device" to { send(listOf(f)) })
+                      actions.add((if (f in picked) "Unselect" else "Select for sending") to {
+                          if (!picked.remove(f)) picked.add(f)
+                          refresh()
+                      })
+                  }
+                  AlertDialog.Builder(this).setTitle(f.name)
+                      .setItems(actions.map { it.first }.toTypedArray()) { _, which -> actions[which].second() }
+                      .show()
+              }
+
+              /** Runs a slow file operation in the background. */
+              private fun work(operation: () -> Boolean) {
+                  if (busy) return toast("Please wait for the current task")
+                  busy = true
+                  toast("Working…")
+                  thread {
+                      val ok = runCatching(operation).getOrDefault(false)
+                      ui {
+                          busy = false
+                          toast(if (ok) "Done" else "Failed")
+                          refresh()
+                      }
+                  }
+              }
+
+              private fun paste() {
+                  val source = clip ?: return
+                  val target = File(dir, source.name)
+                  if (target.exists()) return toast("A file with this name already exists")
+                  if (dir.canonicalPath.startsWith(source.canonicalPath + File.separator)) {
+                      return toast("A folder cannot be put inside itself")
+                  }
+                  val move = clipMove
+                  clip = null
+                  work {
+                      if (move && source.renameTo(target)) true
+                      else {
+                          val copied = source.copyRecursively(target)
+                          if (copied && move) source.deleteRecursively() else copied
+                      }
+                  }
+              }
+
+              private fun validName(name: String) = name.isNotEmpty() && '/' !in name && name != "." && name != ".."
+
+              private fun create(folder: Boolean) = ask(if (folder) "Folder name" else "File name") { name ->
+                  val target = File(dir, if (!folder && '.' !in name) "$name.txt" else name)
+                  val ok = validName(name) && !target.exists() &&
+                      runCatching { if (folder) target.mkdir() else target.createNewFile() }.getOrDefault(false)
+                  if (!ok) toast("Could not create it")
+                  refresh()
+              }
+
+              private fun rename(f: File) = ask("New name", f.name) { name ->
+                  val target = File(f.parentFile, name)
+                  if (!validName(name) || target.exists() || !f.renameTo(target)) toast("Could not rename")
+                  refresh()
+              }
+
+              override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+                  if (keyCode == KeyEvent.KEYCODE_MENU) {
+                      val position = listView?.selectedItemPosition ?: -1
+                      files.getOrNull(position)?.let { menu(it); return true }
+                  }
+                  return super.onKeyDown(keyCode, event)
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onBackPressed() {
+                  val parent = dir.parentFile
+                  if (listView != null && parent != null && roots.none { it == dir }) open(parent)
+                  else @Suppress("DEPRECATION") super.onBackPressed()
               }
           }
           TVFM_EOF
@@ -840,26 +1003,78 @@ jobs:
               reply
           }
           TVFM_EOF
-      - name: Write app/src/main/java/com/example/tvfm/Transfer.kt
+      - name: Write app/src/main/java/com/example/tvfm/PlayerActivity.kt
         run: |
-          mkdir -p "$(dirname 'app/src/main/java/com/example/tvfm/Transfer.kt')"
-          cat > 'app/src/main/java/com/example/tvfm/Transfer.kt' <<'TVFM_EOF'
+          mkdir -p "$(dirname 'app/src/main/java/com/example/tvfm/PlayerActivity.kt')"
+          cat > 'app/src/main/java/com/example/tvfm/PlayerActivity.kt' <<'TVFM_EOF'
           package com.example.tvfm
 
+          import android.app.Activity
+          import android.net.Uri
+          import android.os.Bundle
+          import android.view.KeyEvent
+          import android.view.WindowManager
+          import androidx.media3.common.MediaItem
+          import androidx.media3.common.PlaybackException
+          import androidx.media3.common.Player
+          import androidx.media3.exoplayer.ExoPlayer
+          import androidx.media3.ui.PlayerView
+          import java.io.File
+
+          class PlayerActivity : Activity() {
+              private var exo: ExoPlayer? = null
+              private lateinit var view: PlayerView
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  view = PlayerView(this)
+                  setContentView(view)
+                  val path = intent.getStringExtra("path") ?: return finish()
+                  val player = ExoPlayer.Builder(this).build()
+                  player.addListener(object : Player.Listener {
+                      override fun onPlayerError(error: PlaybackException) {
+                          toast("This device cannot play this video")
+                      }
+                  })
+                  player.setMediaItem(MediaItem.fromUri(Uri.fromFile(File(path))))
+                  player.prepare()
+                  player.playWhenReady = true
+                  view.player = player
+                  view.requestFocus()
+                  exo = player
+              }
+
+              override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+                  view.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
+
+              override fun onStop() {
+                  super.onStop()
+                  exo?.pause()
+              }
+
+              override fun onDestroy() {
+                  super.onDestroy()
+                  exo?.release()
+              }
+          }
+          TVFM_EOF
+      - name: Write app/src/main/java/com/example/tvfm/TransferActivities.kt
+        run: |
+          mkdir -p "$(dirname 'app/src/main/java/com/example/tvfm/TransferActivities.kt')"
+          cat > 'app/src/main/java/com/example/tvfm/TransferActivities.kt' <<'TVFM_EOF'
+          package com.example.tvfm
+
+          import android.app.Activity
+          import android.app.AlertDialog
           import android.content.Context
           import android.net.wifi.WifiManager
           import android.os.Build
-          import android.os.Environment
-          import androidx.compose.foundation.layout.*
-          import androidx.compose.material3.*
-          import androidx.compose.runtime.*
-          import androidx.compose.ui.Modifier
-          import androidx.compose.ui.platform.LocalContext
-          import androidx.compose.ui.platform.LocalView
-          import androidx.compose.ui.unit.dp
-          import kotlinx.coroutines.Dispatchers
-          import kotlinx.coroutines.launch
-          import kotlinx.coroutines.withContext
+          import android.os.Bundle
+          import android.view.WindowManager
+          import android.widget.LinearLayout
+          import android.widget.ProgressBar
+          import android.widget.TextView
           import java.io.File
           import java.net.DatagramSocket
           import java.net.Inet4Address
@@ -869,260 +1084,245 @@ jobs:
           import java.util.concurrent.TimeUnit
           import kotlin.concurrent.thread
 
-          private class Request(val sender: String, val names: List<String>, val bytes: Long) {
-              val answer = ArrayBlockingQueue<Boolean>(1)
-          }
-
           private fun deviceName() = "${Build.MANUFACTURER} ${Build.MODEL}"
 
-          private fun localIps(): List<String> = NetworkInterface.getNetworkInterfaces().toList()
+          private fun localIps(): String = NetworkInterface.getNetworkInterfaces().toList()
               .filter { it.isUp && !it.isLoopback }
               .flatMap { it.inetAddresses.toList() }
               .filterIsInstance<Inet4Address>()
-              .mapNotNull { it.hostAddress }
+              .joinToString { it.hostAddress.orEmpty() }
 
-          @Composable
-          private fun KeepScreenOn() {
-              val view = LocalView.current
-              DisposableEffect(Unit) {
-                  view.keepScreenOn = true
-                  onDispose { view.keepScreenOn = false }
+          fun LinearLayout.progressBar(): ProgressBar =
+              ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).also {
+                  it.max = 1000
+                  addView(it, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
               }
-          }
 
-          @Composable
-          fun ReceiveScreen() {
-              val context = LocalContext.current
-              var status by remember { mutableStateOf("অপেক্ষা করছে…") }
-              var progress by remember { mutableFloatStateOf(0f) }
-              var request by remember { mutableStateOf<Request?>(null) }
-              KeepScreenOn()
+          class ReceiveActivity : Activity() {
+              private var server: ServerSocket? = null
+              private var udp: DatagramSocket? = null
+              private var lock: WifiManager.MulticastLock? = null
+              private var pending: ArrayBlockingQueue<Boolean>? = null
+              private lateinit var status: TextView
+              private lateinit var bar: ProgressBar
 
-              DisposableEffect(Unit) {
-                  val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                  dir.mkdirs()
-                  val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-                  val lock = wifi.createMulticastLock("tvfm").apply { acquire() }
-                  val server = runCatching { ServerSocket(TRANSFER_PORT) }.getOrNull()
-                  val udp = runCatching { DatagramSocket(DISCOVERY_PORT) }.getOrNull()
-                  if (server == null) status = "সার্ভার চালু করা গেল না"
-                  if (udp != null) thread { answerDiscovery(udp, deviceName()) }
-                  if (server != null) thread {
-                      while (!server.isClosed) {
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  val root = column()
+                  root.label("Ready to receive", 24f)
+                  root.label("Device name: ${deviceName()}")
+                  root.label("IP: ${localIps()}")
+                  root.label("Files are saved in the Download folder. Keep this screen open.")
+                  status = root.label("Waiting…", 18f)
+                  bar = root.progressBar()
+                  setContentView(root)
+
+                  val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                  lock = wifi.createMulticastLock("tvfm").apply { acquire() }
+                  udp = runCatching { DatagramSocket(DISCOVERY_PORT) }.getOrNull()
+                  udp?.let { socket -> thread { answerDiscovery(socket, deviceName()) } }
+                  val listener = runCatching { ServerSocket(TRANSFER_PORT) }.getOrNull()
+                  server = listener
+                  if (listener == null) {
+                      status.text = "Could not start. Close the app and try again."
+                      return
+                  }
+                  val dir = downloads()
+                  thread {
+                      var shown = -1
+                      while (!listener.isClosed) {
                           runCatching {
-                              val saved = receiveFiles(server, dir, accept = { sender, names, bytes ->
-                                  val r = Request(sender, names, bytes)
-                                  request = r
-                                  val yes = r.answer.poll(60, TimeUnit.SECONDS) == true
-                                  request = null
-                                  if (yes) status = "ফাইল আসছে…"
-                                  yes
-                              }, onProgress = { progress = it })
-                              if (saved.isNotEmpty()) status = "${saved.size}টি ফাইল পাওয়া গেছে"
-                          }.onFailure { if (!server.isClosed) status = "ট্রান্সফার ব্যর্থ" }
+                              val saved = receiveFiles(listener, dir, accept = { sender, names, bytes ->
+                                  ask(sender, names, bytes)
+                              }, onProgress = { fraction ->
+                                  val value = (fraction * 1000).toInt()
+                                  if (value != shown) {
+                                      shown = value
+                                      ui { bar.progress = value }
+                                  }
+                              })
+                              if (saved.isNotEmpty()) ui { status.text = "Received ${saved.size} file(s)" }
+                          }.onFailure { if (!listener.isClosed) ui { status.text = "Transfer failed" } }
                       }
                   }
-                  onDispose {
-                      request?.answer?.offer(false)
-                      server?.close()
-                      udp?.close()
-                      lock.release()
+              }
+
+              /** Called from the network thread; waits for the answer given on screen. */
+              private fun ask(sender: String, names: List<String>, bytes: Long): Boolean {
+                  val answer = ArrayBlockingQueue<Boolean>(1)
+                  pending = answer
+                  var dialog: AlertDialog? = null
+                  ui {
+                      dialog = AlertDialog.Builder(this)
+                          .setTitle("$sender wants to send files")
+                          .setMessage("${names.size} file(s), ${size(bytes)}\n" + names.take(5).joinToString("\n"))
+                          .setPositiveButton("Accept") { _, _ -> answer.offer(true) }
+                          .setNegativeButton("Reject") { _, _ -> answer.offer(false) }
+                          .setOnCancelListener { answer.offer(false) }
+                          .show()
                   }
+                  val yes = answer.poll(60, TimeUnit.SECONDS) == true
+                  ui {
+                      dialog?.dismiss()
+                      if (yes) status.text = "Receiving…"
+                  }
+                  return yes
               }
 
-              Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                  Text("ফাইল গ্রহণের জন্য প্রস্তুত", style = MaterialTheme.typography.headlineMedium)
-                  Text("এই ডিভাইসের নাম: ${deviceName()}")
-                  Text("IP: ${localIps().joinToString()}")
-                  Text("ফাইল জমা হবে Download ফোল্ডারে। এই স্ক্রিন খোলা রাখুন।")
-                  Text(status)
-                  if (progress > 0f) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-              }
-
-              request?.let { r ->
-                  AlertDialog(
-                      onDismissRequest = { r.answer.offer(false) },
-                      title = { Text("${r.sender} ফাইল পাঠাতে চায়") },
-                      text = {
-                          val size = android.text.format.Formatter.formatFileSize(context, r.bytes)
-                          Text("${r.names.size}টি ফাইল, $size\n" + r.names.take(5).joinToString("\n"))
-                      },
-                      confirmButton = { TextButton(onClick = { r.answer.offer(true) }, Modifier.tvFocus()) { Text("গ্রহণ করুন") } },
-                      dismissButton = { TextButton(onClick = { r.answer.offer(false) }, Modifier.tvFocus()) { Text("বাতিল") } },
-                  )
+              override fun onDestroy() {
+                  super.onDestroy()
+                  pending?.offer(false)
+                  server?.close()
+                  udp?.close()
+                  lock?.release()
               }
           }
 
-          @Composable
-          fun SendScreen(files: List<File>, done: () -> Unit) {
-              val scope = rememberCoroutineScope()
-              var peers by remember { mutableStateOf<List<Peer>?>(null) }
-              var search by remember { mutableIntStateOf(0) }
-              var ip by remember { mutableStateOf("") }
-              var busy by remember { mutableStateOf(false) }
-              var progress by remember { mutableFloatStateOf(0f) }
-              var status by remember { mutableStateOf("") }
-              KeepScreenOn()
+          class SendActivity : Activity() {
+              private var files: List<File> = emptyList()
+              private var peers: List<Peer> = emptyList()
+              private var busy = false
 
-              LaunchedEffect(search) {
-                  peers = null
-                  peers = withContext(Dispatchers.IO) { runCatching { findPeers() }.getOrDefault(emptyList()) }
-              }
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  files = intent.getStringArrayExtra("paths").orEmpty().map { File(it) }
+                  val root = column()
+                  root.label("Send ${files.size} file(s)", 22f)
+                  root.label("On the other device, open this app and press Receive.")
+                  val status = root.label("")
+                  val bar = root.progressBar()
+                  val buttons = LinearLayout(this)
+                  root.addView(buttons)
+                  val (view, rows) = root.list()
+                  setContentView(root)
 
-              fun send(target: String) {
-                  busy = true
-                  progress = 0f
-                  status = "অন্য ডিভাইসে 'গ্রহণ করুন' চাপুন"
-                  scope.launch {
-                      val result = withContext(Dispatchers.IO) {
-                          runCatching { sendFiles(target, deviceName(), files, onProgress = { progress = it }) }
-                              .getOrDefault("FAILED")
-                      }
-                      busy = false
-                      status = when (result) {
-                          "OK" -> "পাঠানো হয়েছে"
-                          "REJECTED" -> "অন্য ডিভাইস গ্রহণ করেনি"
-                          "NOSPACE" -> "অন্য ডিভাইসে জায়গা নেই"
-                          else -> "সংযোগ ব্যর্থ"
-                      }
-                  }
-              }
-
-              Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                  Text("${files.size}টি ফাইল পাঠানো হবে", style = MaterialTheme.typography.titleLarge)
-                  Text("অন্য ডিভাইসে অ্যাপ খুলে 'ফাইল গ্রহণ' চালু রাখুন।")
-                  val found = peers
-                  when {
-                      found == null -> Text("ডিভাইস খোঁজা হচ্ছে…")
-                      found.isEmpty() -> Text("কোনো ডিভাইস পাওয়া যায়নি। নিচে IP দিয়ে চেষ্টা করুন।")
-                      else -> found.forEach { p ->
-                          Button(onClick = { send(p.ip) }, Modifier.fillMaxWidth().tvFocus(), enabled = !busy) {
-                              Text("${p.name} (${p.ip})")
+                  fun search() {
+                      if (busy) return
+                      status.text = "Searching for devices…"
+                      rows.clear()
+                      peers = emptyList()
+                      thread {
+                          val found = runCatching { findPeers() }.getOrDefault(emptyList())
+                          ui {
+                              peers = found
+                              rows.clear()
+                              rows.addAll(found.map { "${it.name}  (${it.ip})" })
+                              status.text = if (found.isEmpty()) "No device found. Try again or enter the IP." else "Choose a device"
+                              view.requestFocus()
                           }
                       }
                   }
-                  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                      TextButton(onClick = { search++ }, Modifier.tvFocus(), enabled = !busy) { Text("আবার খুঁজুন") }
-                      TextButton(onClick = done, Modifier.tvFocus(), enabled = !busy) { Text("ফিরে যান") }
+
+                  fun send(ip: String) {
+                      if (busy || ip.isEmpty()) return
+                      busy = true
+                      bar.progress = 0
+                      status.text = "Press Accept on the other device"
+                      thread {
+                          var shown = -1
+                          val result = runCatching {
+                              sendFiles(ip, deviceName(), files, onProgress = { fraction ->
+                                  val value = (fraction * 1000).toInt()
+                                  if (value != shown) {
+                                      shown = value
+                                      ui { bar.progress = value }
+                                  }
+                              })
+                          }.getOrDefault("FAILED")
+                          ui {
+                              busy = false
+                              status.text = when (result) {
+                                  "OK" -> "Sent"
+                                  "REJECTED" -> "The other device rejected the files"
+                                  "NOSPACE" -> "Not enough space on the other device"
+                                  else -> "Connection failed"
+                              }
+                          }
+                      }
                   }
-                  OutlinedTextField(ip, { ip = it }, label = { Text("IP (ঐচ্ছিক)") }, singleLine = true)
-                  Button(onClick = { send(ip.trim()) }, Modifier.tvFocus(), enabled = !busy && ip.isNotBlank()) { Text("IP-তে পাঠান") }
-                  if (busy) LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
-                  Text(status)
-              }
-          }
 
-          @Composable
-          fun FtpScreen() {
-              val password = remember { (100000 + java.security.SecureRandom().nextInt(900000)).toString() }
-              var address by remember { mutableStateOf<String?>(null) }
-              KeepScreenOn()
-
-              DisposableEffect(Unit) {
-                  val server = runCatching { FtpServer(Environment.getExternalStorageDirectory(), "tv", password) }.getOrNull()
-                  server?.start()
-                  address = server?.let { s -> localIps().joinToString("\n") { "ftp://$it:${s.port}" } }
-                  onDispose { server?.stop() }
-              }
-
-              Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                  Text("FTP সার্ভার", style = MaterialTheme.typography.headlineMedium)
-                  val a = address
-                  if (a == null) Text("সার্ভার চালু করা গেল না") else {
-                      Text(a, style = MaterialTheme.typography.headlineSmall)
-                      Text("ইউজার: tv\nপাসওয়ার্ড: $password", style = MaterialTheme.typography.headlineSmall)
-                      Text("কম্পিউটারের FileZilla বা ফোনের FTP অ্যাপ থেকে যুক্ত হোন। এই স্ক্রিন খোলা রাখুন।")
-                      Text("FTP এনক্রিপ্টেড নয়। শুধু বাড়ির নেটওয়ার্কে ব্যবহার করুন।")
-                  }
+                  buttons.button("Search again") { search() }
+                  buttons.button("Enter IP") { ask("IP address") { send(it) } }
+                  view.setOnItemClickListener { _, _, position, _ -> peers.getOrNull(position)?.let { send(it.ip) } }
+                  search()
               }
           }
           TVFM_EOF
-      - name: Write app/src/main/java/com/example/tvfm/Viewers.kt
+      - name: Write app/src/main/java/com/example/tvfm/Ui.kt
         run: |
-          mkdir -p "$(dirname 'app/src/main/java/com/example/tvfm/Viewers.kt')"
-          cat > 'app/src/main/java/com/example/tvfm/Viewers.kt' <<'TVFM_EOF'
+          mkdir -p "$(dirname 'app/src/main/java/com/example/tvfm/Ui.kt')"
+          cat > 'app/src/main/java/com/example/tvfm/Ui.kt' <<'TVFM_EOF'
           package com.example.tvfm
 
-          import android.net.Uri
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.content.Context
+          import android.os.Environment
+          import android.text.format.Formatter
+          import android.widget.ArrayAdapter
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.LinearLayout
+          import android.widget.ListView
+          import android.widget.TextView
           import android.widget.Toast
-          import androidx.activity.compose.BackHandler
-          import androidx.compose.foundation.layout.*
-          import androidx.compose.material3.*
-          import androidx.compose.runtime.*
-          import androidx.compose.ui.Modifier
-          import androidx.compose.ui.platform.LocalContext
-          import androidx.compose.ui.platform.LocalView
-          import androidx.compose.ui.unit.dp
-          import androidx.compose.ui.viewinterop.AndroidView
-          import androidx.media3.common.MediaItem
-          import androidx.media3.exoplayer.ExoPlayer
-          import androidx.media3.ui.PlayerView
           import java.io.File
 
-          private const val MAX_EDIT_BYTES = 200 * 1024
+          val VIDEO = setOf("mp4", "mkv", "avi", "webm", "mov", "ts", "m4v", "3gp")
+          val TEXT = setOf("txt", "log", "json", "xml", "srt", "md", "csv", "ini", "conf", "m3u", "html")
 
-          @Composable
-          fun EditorScreen(file: File, close: () -> Unit) {
-              val context = LocalContext.current
-              // Only valid UTF-8 is opened, so saving cannot corrupt a binary file.
-              val original = remember(file) {
-                  runCatching {
-                      require(file.length() <= MAX_EDIT_BYTES)
-                      Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(file.readBytes())).toString()
-                  }.getOrNull()
-              }
-              var text by remember(file) { mutableStateOf(original.orEmpty()) }
-              var saved by remember(file) { mutableStateOf(original.orEmpty()) }
-              var confirm by remember { mutableStateOf(false) }
-              fun leave() {
-                  if (text != saved) confirm = true else close()
-              }
-              BackHandler { leave() }
+          fun downloads(): File = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).apply { mkdirs() }
 
-              Column {
-                  Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                      Button(onClick = ::leave, Modifier.tvFocus()) { Text("ফিরে যান") }
-                      if (original != null) Button(onClick = {
-                          val ok = runCatching { file.writeText(text) }.isSuccess
-                          if (ok) saved = text
-                          Toast.makeText(context, if (ok) "সেভ হয়েছে" else "সেভ হয়নি", Toast.LENGTH_SHORT).show()
-                      }, Modifier.tvFocus()) { Text("সেভ") }
-                  }
-                  Text(file.name, Modifier.padding(vertical = 8.dp))
-                  if (original == null) Text("ফাইলটি খোলা যাচ্ছে না (২০০ KB-র বড় বা প্লেইন টেক্সট নয়)।")
-                  else OutlinedTextField(text, { text = it }, Modifier.fillMaxSize())
-              }
+          fun Context.dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+          fun Context.toast(message: String) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+          fun Context.size(bytes: Long): String = Formatter.formatFileSize(this, bytes)
 
-              if (confirm) AlertDialog(
-                  onDismissRequest = { confirm = false },
-                  title = { Text("সেভ না করেই বের হবেন?") },
-                  confirmButton = { TextButton(onClick = close) { Text("বের হন") } },
-                  dismissButton = { TextButton(onClick = { confirm = false }) { Text("থাকুন") } },
-              )
+          /** Runs [block] on the UI thread unless the screen is already gone. */
+          fun Activity.ui(block: () -> Unit) = runOnUiThread { if (!isFinishing && !isDestroyed) block() }
+
+          fun Activity.column(): LinearLayout = LinearLayout(this).apply {
+              orientation = LinearLayout.VERTICAL
+              setPadding(dp(24), dp(16), dp(24), dp(16))
           }
 
-          @Composable
-          fun PlayerScreen(file: File) {
-              val context = LocalContext.current
-              val view = LocalView.current
-              val exo = remember(file) {
-                  ExoPlayer.Builder(context).build().apply {
-                      setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
-                      prepare()
-                      playWhenReady = true
-                  }
-              }
-              DisposableEffect(exo) {
-                  view.keepScreenOn = true
-                  onDispose {
-                      view.keepScreenOn = false
-                      exo.release()
-                  }
-              }
-              AndroidView(
-                  factory = { PlayerView(it).apply { player = exo; requestFocus() } },
-                  modifier = Modifier.fillMaxSize(),
-              )
+          fun LinearLayout.label(text: String, sp: Float = 16f): TextView = TextView(context).also {
+              it.text = text
+              it.textSize = sp
+              it.setPadding(0, context.dp(6), 0, context.dp(6))
+              addView(it)
+          }
+
+          fun LinearLayout.button(text: String, onClick: () -> Unit): Button = Button(context).also {
+              it.text = text
+              it.isAllCaps = false
+              it.setOnClickListener { onClick() }
+              addView(it, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+          }
+
+          /** A list that fills the rest of the screen. ListView works well with a TV remote. */
+          fun LinearLayout.list(): Pair<ListView, ArrayAdapter<String>> {
+              val view = ListView(context)
+              val adapter = ArrayAdapter<String>(context, android.R.layout.simple_list_item_1)
+              view.adapter = adapter
+              addView(view, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+              return view to adapter
+          }
+
+          fun Activity.ask(title: String, initial: String = "", onOk: (String) -> Unit) {
+              val input = EditText(this).apply { setSingleLine(); setText(initial) }
+              AlertDialog.Builder(this).setTitle(title).setView(input)
+                  .setPositiveButton("OK") { _, _ -> onOk(input.text.toString().trim()) }
+                  .setNegativeButton("Cancel", null)
+                  .show()
+          }
+
+          fun Activity.confirm(title: String, message: String, onYes: () -> Unit) {
+              AlertDialog.Builder(this).setTitle(title).setMessage(message)
+                  .setPositiveButton("Yes") { _, _ -> onYes() }
+                  .setNegativeButton("No", null)
+                  .show()
           }
           TVFM_EOF
       - name: Write app/src/main/res/drawable/icon.xml
@@ -1142,7 +1342,6 @@ jobs:
           plugins {
               id("com.android.application") version "8.7.3" apply false
               id("org.jetbrains.kotlin.android") version "2.0.21" apply false
-              id("org.jetbrains.kotlin.plugin.compose") version "2.0.21" apply false
           }
           TVFM_EOF
       - name: Write gradle.properties
@@ -1161,10 +1360,59 @@ jobs:
           rootProject.name = "TvFileManager"
           include(":app")
           TVFM_EOF
+      - name: Write signing key
+        run: |
+          base64 -d > signing.keystore <<'TVFM_EOF'
+          MIIJ/gIBAzCCCagGCSqGSIb3DQEHAaCCCZkEggmVMIIJkTCCBagGCSqGSIb3DQEHAaCCBZkEggWV
+          MIIFkTCCBY0GCyqGSIb3DQEMCgECoIIFQDCCBTwwZgYJKoZIhvcNAQUNMFkwOAYJKoZIhvcNAQUM
+          MCsEFHEd4pt9WDe4AX3F+QERcyzsyhnWAgInEAIBIDAMBggqhkiG9w0CCQUAMB0GCWCGSAFlAwQB
+          KgQQurniiJe6K1cLhDPllEW4OASCBNAoySNidbslvNIZriZOazQ4Cq000FAgA3RHHEXGYesU/3hH
+          uJ4YqVcbTQjFXdtRWrr7jCpi3KDzWu3JS2LCoDB+6lHQ2tXovqoEz+/7JqcrwMsfPAcC3npZq1Jl
+          E3KikUTLB0Te0Q8JJ4LQWkqyWAFpIq7b/MOf6jU/u3iL/Vk+MdnvPc3xq5MzJiitoNKTQYxUT3R+
+          x9wx6tIBxuwOqjoPLysc7mRKsgM/cyO1cnwDUwsUvdZpObzFTXyRO3VvHfgEVOW+yn5OkrdXc3NR
+          VFTYNoHMf8l/5ACDBXapBApEATbieiyr4CRhSC2S6A4SRrpbfOd83GaSn4fM93Lp/1SLjNdY5XLW
+          OkNZMH2DhQ4/j0Yh6apPS1w6riIPz9DrE2mKXL98qpk20VXC96fb3NPvDgcZPt/goSOS1luMWOFr
+          OIL4+cFbXOrc7Ofr6W3JOKojRGEAipW0ujhAPiP5zYpGWbU3XNSwVMoGJa8MesBCSYA3ueJBMJTd
+          VFB6XZkUHDOkzmy2DkppXzfuZ2nQTIxIPtF/yTbTbAWUYmb4yJFy8EeNxntxtrAWXnx7g29IZgsZ
+          +NanH7Vm1QwiQ6TjSpP6mn0JFoyHxMNb2+YyEkGQzCO86jG3rBJuUJbRWgSh0ZBC7tIBq0P5+Uvg
+          xyGOonDHG1LiLm5bSzsnvH2nDlqwpww9JQvkK51OCMd//8+wv3uckRbyCG9t1TKZb60ziHEUYTBG
+          EuJV7icU8AdpA32znXXQDceoRnzqkIoRWDMJDdwL7zY8+JxSaB/qr1A7uRRW5dpZ2rLWDOF0GAyI
+          uCtahnVU323Fc6YPqxAbb5IOtCHbT7CYrtSW/JgsfDCzCgt7W9RVCsc1C5hT3DyPa1AxlWJ8myjj
+          Gl4vPst7uCwj3R6jyrAybmlJERgQ3fe0HGToEDX29KbDe27sdevJgKDD+0CXchS1trUD/aTgY7QN
+          qMJksVZXhfIzniKD28faIigvs2OKmGGpWg3lrvY/EgDU5TGbXw7c7A7ean2+F/RVzzbRZHpF1peD
+          3EGuUxcQmWhqa/Uz4LisR6SFMq8FcEZx1xkQXfGBa+M1AStAvkYcu02F6Wgc8NdF1ugoSMY7O1av
+          J9OzolA+P4un1ar6gkXSJO0pALCUkeMttyzEJNFrwntfPoTPiQekb5PAS8WQchni/wQc6FJQ6c+N
+          o0+E78GHcSGvQ6TPkJNDmXNc4Cop7BEcJQY2gxMrapQAfh/hOGXuuXgw9glTp2Sm66w3O1Xj3oZ1
+          aQeWRDgH00W39wlJ/cYmgowtIBWh2N5uFd4tTJX4fJnxScMrJ8peCMHNpO8XyuGegx8V4WOQ3bgW
+          CLSI8h/Yccda35hjSLbz5IeAwkuPDwdaZxcf33x1/fDCjKIH0L8Q+NgmJCjWRscRMLwP2j34O179
+          nGIdvTvqg3WhHFIc1sGbebqT12Fk1rgdIiKCLgde5M8DQPwtBTG09Li5Xig+cuwAiumvZQDvp1Qd
+          nUaZWKnNtV0H6Ctt5cm6Rc4UpyoheaOq7/5oto60s7bUpHaj21ETLRssjMJVCCkM6PrRTfl2UQtz
+          9G0VX1AChJ57I0bDbqOLbglVjhm2kAjduVld9TlE+V49Giw1M+tbQxMKBhB8XxsDUCyEIOJCBKhM
+          oTE6MBUGCSqGSIb3DQEJFDEIHgYAYQBwAHAwIQYJKoZIhvcNAQkVMRQEElRpbWUgMTc5Njk3NDky
+          NTY3NTCCA+EGCSqGSIb3DQEHBqCCA9IwggPOAgEAMIIDxwYJKoZIhvcNAQcBMGYGCSqGSIb3DQEF
+          DTBZMDgGCSqGSIb3DQEFDDArBBQWxbXhGWI7Xl/K7SbFbb2gHX5mjwICJxACASAwDAYIKoZIhvcN
+          AgkFADAdBglghkgBZQMEASoEENa/CvmtFL7Sw3i/G9aNHLmAggNQeBnklJWpu3ao5AUmsaFJMu6+
+          fBlrhOJLRHEBlilpUvYH0Se//yb3nh+YEVTrP8SaUeXVF9o1dDjziMYSlrCVuXbEvWKiPEX3263W
+          aTQH28z9iAMj2mDpnMN68BCgAo8xGWiZ/0/VAqib/B+6qtcvsLvoBqkXg26xy21y0FpoJLLkels8
+          7gtgcvPDbvbS+hWgUeM0VLfkHI4XjANkSKvKVtoBp7Ftxvl8GlmuGizZ44bSNNhPPLen5HSq36JB
+          7FJolAqkt4db+Lt/nfq7fdBPkUcBOK42yT870Ln7qf6hl3GtZKl+J1TklFmTAWezIegrMTrPp03v
+          M4VsBf8OUx+awLzVmfTM5l+IXWAlmyY9rf+UXvK9Gp70lnseZk+1XZJvHTPLiZiJ+nle/WXrkRof
+          HsAjd6LYU4pk8l74O3PqwB3Meq2fGQ/u5Ijkh3L5LKF7emyIkpzwGTzBDAuXoE5+buOHJ/yz7idc
+          xqDAP9SJ7w2IX0EwOM3dKi21bALjPQ3TwIrxxV71o3X0hApO3cfeoSmxMJ23mo0WPQX/RLJbiT4W
+          DzV5ZJUoWayH4evDZxHZgncx65cUf1SdmaMIkIOqJFLMKvFEx/Zxf2DY1WEbLB/bGmB9zC2hgEaZ
+          WJGfwF767XV5hnk7EtaeJ79O0cQojKDtrdfLlDSbzZFB8inTfNZzb7V8CZzCewAcD1PRs8rXuU8y
+          XW6rLx9qOVDZ5Rbbtys5tes9t+7sVjqcIzcCKEEHsVRg8wHVZt5HBMlIDR5OiHYt/pw88sKy96T0
+          FAGDDMOC5ecq0QUkPUSM1i+ieWKzZfbhiAT3g5uhntJw4z57ChExdrT1rUyXIFFqvqUY2PzdtPnc
+          Ja8dXjqEUqV4jNY7R4gyodXf0Kg2dV2nbWFqEgghp+rMGynrpNSrylEyF865lUnhLf5mIai7UHy8
+          9aOfYLrnuGQxI01UVzoPZbK+Po1sXQM1xY72CR50b47XvmU5OWeUR5AwGK4oqK6+31ApOkJujuBw
+          LoXH/bzXeQf6SR/90JPTSSGhymrQI/lOk3kWGaady9tAdnEZGuzI2iR31x6foVOjuNiJe+n+MAIB
+          e3xXgw7glewWy0Pwpa1U0JVXDZ9yGebivNFRp4vv+towTTAxMA0GCWCGSAFlAwQCAQUABCDc1aXX
+          JBqoKq0Rw7DpXbUje3f2i11xsGOmExM73QAeUAQUsDdfTIGOlJSB0e9PRbCSdpmXMugCAicQ
+          TVFM_EOF
       - name: Build
         run: |
           set -o pipefail
-          gradle assembleDebug 2>&1 | tee build.log
+          gradle assembleRelease 2>&1 | tee build.log
       - name: Show errors
         if: failure()
         run: |
@@ -1174,4 +1422,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: tv-file-manager-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/release/app-release.apk
