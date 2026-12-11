@@ -25,7 +25,7 @@ jobs:
                   targetSdk = 35
                   // Grows with every GitHub build, so a new APK installs over the old one.
                   versionCode = 100 + (System.getenv("GITHUB_RUN_NUMBER")?.toInt() ?: 0)
-                  versionName = "0.4"
+                  versionName = "0.5"
               }
               signingConfigs {
                   create("fixed") {
@@ -53,6 +53,7 @@ jobs:
           dependencies {
               implementation("androidx.media3:media3-exoplayer:1.5.1")
               implementation("androidx.media3:media3-ui:1.5.1")
+              implementation("androidx.media3:media3-datasource:1.5.1")
           }
           TVFM_EOF
       - name: Write app/src/main/AndroidManifest.xml
@@ -226,7 +227,9 @@ jobs:
           cat > 'app/src/main/java/com/example/tvfm/FtpActivity.kt' <<'TVFM_EOF'
           package com.example.tvfm
 
+          import android.app.AlertDialog
           import android.content.Context
+          import android.content.Intent
           import android.os.Bundle
           import android.text.InputType
           import android.view.WindowManager
@@ -241,6 +244,7 @@ jobs:
               // One background thread: an FTP connection can only do one thing at a time.
               private val worker = Executors.newSingleThreadExecutor()
               @Volatile private var client: FtpClient? = null
+              private var login: FtpLogin? = null
               private var startDir = "/"
               private var dir = "/"
               private var files: List<RemoteFile> = emptyList()
@@ -279,20 +283,21 @@ jobs:
                       else {
                           saved.edit().putString("host", ip).putString("port", number.toString())
                               .putString("user", user.text.toString()).apply()
-                          connect(ip, number, user.text.toString(), password.text.toString())
+                          connect(FtpLogin(ip, number, user.text.toString(), password.text.toString()))
                       }
                   }
                   status = root.label(message, 14f, MUTED)
                   show(ScrollView(this).apply { addView(root) })
               }
 
-              private fun connect(host: String, port: Int, user: String, password: String) {
+              private fun connect(target: FtpLogin) {
                   if (busy) return
                   busy = true
                   status.text = "Connecting…"
                   worker.execute {
                       val result = runCatching {
-                          val ftp = FtpClient(host, port, user, password)
+                          login = target
+                          val ftp = target.connect()
                           client = ftp
                           val start = ftp.currentDir()
                           start to ftp.list(start)
@@ -312,7 +317,7 @@ jobs:
               }
 
               private fun showList() {
-                  val root = page("Phone files", "Choose a file to copy it to this device.")
+                  val root = page("Phone files", "Videos can be played directly from the phone.")
                   status = root.label("", 13f, MUTED)
                   bar = root.progressBar()
                   val buttons = LinearLayout(this)
@@ -324,7 +329,13 @@ jobs:
                       val file = files.getOrNull(position) ?: return@setOnItemClickListener
                       val path = dir.trimEnd('/') + "/" + file.name
                       if (file.isDir) open(path)
-                      else confirm("Download to this device?", file.name) { download(path, file) }
+                      else if (file.name.substringAfterLast('.').lowercase().let { it in VIDEO || it in AUDIO }) {
+                          AlertDialog.Builder(this).setTitle(file.name)
+                              .setItems(arrayOf("Play now (no download)", "Download")) { _, which ->
+                                  if (which == 0) play(path, file) else download(path, file)
+                              }
+                              .show()
+                      } else confirm("Download to this device?", file.name) { download(path, file) }
                   }
                   show(root)
                   view.requestFocus()
@@ -340,13 +351,38 @@ jobs:
                   })
               }
 
+              private fun play(path: String, file: RemoteFile) {
+                  val target = login ?: return
+                  startActivity(
+                      Intent(this, PlayerActivity::class.java)
+                          .putExtra("path", path)
+                          .putExtra("size", file.size)
+                          .putExtra("host", target.host)
+                          .putExtra("port", target.port)
+                          .putExtra("user", target.user)
+                          .putExtra("password", target.password)
+                  )
+              }
+
+              /** Runs on the worker thread. The phone may drop an idle connection, so reconnect once. */
+              private fun <T> withClient(action: (FtpClient) -> T): T {
+                  val current = client ?: error("Not connected")
+                  return try {
+                      action(current)
+                  } catch (e: Exception) {
+                      current.close()
+                      val fresh = (login ?: throw e).connect()
+                      client = fresh
+                      action(fresh)
+                  }
+              }
+
               private fun open(path: String) {
-                  val ftp = client ?: return
                   if (busy) return
                   busy = true
                   status.text = "Loading…"
                   worker.execute {
-                      val result = runCatching { ftp.list(path) }
+                      val result = runCatching { withClient { it.list(path) } }
                       ui {
                           busy = false
                           result.onSuccess { fill(path, it) }.onFailure { lost(it) }
@@ -355,7 +391,6 @@ jobs:
               }
 
               private fun download(path: String, file: RemoteFile) {
-                  val ftp = client ?: return
                   if (busy) return
                   busy = true
                   status.text = "Downloading ${file.name}…"
@@ -365,11 +400,13 @@ jobs:
                       var shown = -1
                       val result = runCatching {
                           check(file.size <= folder.usableSpace) { "Not enough space" }
-                          ftp.download(path, file, folder) { fraction ->
-                              val value = (fraction * 1000).toInt()
-                              if (value != shown) {
-                                  shown = value
-                                  ui { bar.progress = value }
+                          withClient { ftp ->
+                              ftp.download(path, file, folder) { fraction ->
+                                  val value = (fraction * 1000).toInt()
+                                  if (value != shown) {
+                                      shown = value
+                                      ui { bar.progress = value }
+                                  }
                               }
                           }
                       }
@@ -440,6 +477,10 @@ jobs:
               val type = facts["type"]?.lowercase()
               if (name.isEmpty() || (type != "file" && type != "dir")) return null
               return RemoteFile(name, type == "dir", facts["size"]?.toLongOrNull() ?: -1)
+          }
+
+          data class FtpLogin(val host: String, val port: Int, val user: String, val password: String) {
+              fun connect() = FtpClient(host, port, user, password)
           }
 
           class FtpClient(host: String, port: Int, user: String, password: String) : Closeable {
@@ -527,6 +568,28 @@ jobs:
                   lines.mapNotNull(parse).sortedWith(compareBy<RemoteFile>({ !it.isDir }, { it.name.lowercase() }))
               }
 
+              fun fileSize(path: String): Long {
+                  val answer = command("SIZE $path")
+                  expect(answer, 213)
+                  return answer.second.trim().toLong()
+              }
+
+              /**
+               * Starts reading a file at byte [offset] (used for streaming and seeking).
+               * Use this client for nothing else afterwards; close it when finished.
+               */
+              fun openStream(path: String, offset: Long): InputStream {
+                  val data = dataSocket()
+                  try {
+                      if (offset > 0) expect(command("REST $offset"), 350)
+                      expect(command("RETR $path"), 125, 150)
+                      return data.getInputStream() // closing the stream closes the socket
+                  } catch (e: Exception) {
+                      data.close()
+                      throw e
+                  }
+              }
+
               /** Downloads into [folder] without overwriting anything. */
               fun download(path: String, file: RemoteFile, folder: File, onProgress: (Float) -> Unit = {}): File {
                   val name = File(file.name).name
@@ -560,6 +623,81 @@ jobs:
 
               override fun close() {
                   control.close()
+              }
+          }
+          TVFM_EOF
+      - name: Write app/src/main/java/com/example/tvfm/FtpDataSource.kt
+        run: |
+          mkdir -p "$(dirname 'app/src/main/java/com/example/tvfm/FtpDataSource.kt')"
+          cat > 'app/src/main/java/com/example/tvfm/FtpDataSource.kt' <<'TVFM_EOF'
+          package com.example.tvfm
+
+          import android.net.Uri
+          import androidx.media3.common.C
+          import androidx.media3.common.PlaybackException
+          import androidx.media3.datasource.BaseDataSource
+          import androidx.media3.datasource.DataSourceException
+          import androidx.media3.datasource.DataSpec
+          import java.io.IOException
+          import java.io.InputStream
+
+          /** Lets the video player read straight from an FTP server. Nothing is saved on this device. */
+          class FtpDataSource(
+              private val login: FtpLogin,
+              private val path: String,
+              private val size: Long,
+          ) : BaseDataSource(true) {
+              private var client: FtpClient? = null
+              private var stream: InputStream? = null
+              private var uri: Uri? = null
+              private var remaining = 0L
+              private var opened = false
+
+              override fun open(dataSpec: DataSpec): Long {
+                  transferInitializing(dataSpec)
+                  uri = dataSpec.uri
+                  val position = dataSpec.position
+                  try {
+                      // A new connection for every seek: simple and reliable on a home network.
+                      val ftp = login.connect()
+                      client = ftp
+                      val total = if (size >= 0) size else ftp.fileSize(path)
+                      if (position > total) throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+                      remaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.length else total - position
+                      if (remaining > 0) stream = ftp.openStream(path, position)
+                  } catch (e: IOException) {
+                      throw e
+                  } catch (e: Exception) {
+                      throw IOException("FTP: ${e.message}", e)
+                  }
+                  opened = true
+                  transferStarted(dataSpec)
+                  return remaining
+              }
+
+              override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                  if (length == 0) return 0
+                  if (remaining <= 0L) return C.RESULT_END_OF_INPUT
+                  val count = stream?.read(buffer, offset, minOf(length.toLong(), remaining).toInt()) ?: -1
+                  // An early end is an error, so the player reconnects and carries on.
+                  if (count < 0) throw IOException("The phone closed the connection")
+                  remaining -= count
+                  bytesTransferred(count)
+                  return count
+              }
+
+              override fun getUri(): Uri? = uri
+
+              override fun close() {
+                  uri = null
+                  runCatching { stream?.close() }
+                  runCatching { client?.close() }
+                  stream = null
+                  client = null
+                  if (opened) {
+                      opened = false
+                      transferEnded()
+                  }
               }
           }
           TVFM_EOF
@@ -1087,7 +1225,9 @@ jobs:
           import androidx.media3.common.MediaItem
           import androidx.media3.common.PlaybackException
           import androidx.media3.common.Player
+          import androidx.media3.datasource.DataSource
           import androidx.media3.exoplayer.ExoPlayer
+          import androidx.media3.exoplayer.source.ProgressiveMediaSource
           import androidx.media3.ui.PlayerView
           import java.io.File
 
@@ -1101,13 +1241,28 @@ jobs:
                   view = PlayerView(this)
                   setContentView(view)
                   val path = intent.getStringExtra("path") ?: return finish()
+                  val host = intent.getStringExtra("host") // set when the file is on an FTP server
                   val player = ExoPlayer.Builder(this).build()
                   player.addListener(object : Player.Listener {
                       override fun onPlayerError(error: PlaybackException) {
-                          toast("This device cannot play this video")
+                          toast(
+                              if (host != null) "Playback failed. Check the phone's FTP server. (${error.errorCodeName})"
+                              else "This device cannot play this video"
+                          )
                       }
                   })
-                  player.setMediaItem(MediaItem.fromUri(Uri.fromFile(File(path))))
+                  if (host == null) {
+                      player.setMediaItem(MediaItem.fromUri(Uri.fromFile(File(path))))
+                  } else {
+                      val login = FtpLogin(
+                          host, intent.getIntExtra("port", 21),
+                          intent.getStringExtra("user").orEmpty(), intent.getStringExtra("password").orEmpty(),
+                      )
+                      val size = intent.getLongExtra("size", -1)
+                      val uri = Uri.Builder().scheme("ftp").encodedAuthority("$host:${login.port}").path(path).build()
+                      val factory = DataSource.Factory { FtpDataSource(login, path, size) }
+                      player.setMediaSource(ProgressiveMediaSource.Factory(factory).createMediaSource(MediaItem.fromUri(uri)))
+                  }
                   player.prepare()
                   player.playWhenReady = true
                   view.player = player
