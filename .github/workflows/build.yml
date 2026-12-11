@@ -25,7 +25,7 @@ jobs:
                   targetSdk = 35
                   // Grows with every GitHub build, so a new APK installs over the old one.
                   versionCode = 100 + (System.getenv("GITHUB_RUN_NUMBER")?.toInt() ?: 0)
-                  versionName = "0.7"
+                  versionName = "0.8"
               }
               signingConfigs {
                   create("fixed") {
@@ -390,6 +390,8 @@ jobs:
               private var dir = "/"
               private var files: List<RemoteFile> = emptyList()
               private var busy = false
+              private var downloading = false
+              @Volatile private var task = 0 // changes when the current task is started or cancelled
               private var rows: RowAdapter? = null
               private lateinit var status: TextView
               private lateinit var bar: ProgressBar
@@ -403,6 +405,7 @@ jobs:
               private fun showForm(message: String = "") {
                   rows = null
                   busy = false
+                  downloading = false
                   val saved = getSharedPreferences("ftp", Context.MODE_PRIVATE)
                   val root = page("Phone FTP", "Start an FTP server app on your phone, then enter what it shows.")
                   val form = vertical()
@@ -443,6 +446,7 @@ jobs:
                   if (busy) return
                   busy = true
                   status.text = "Connecting…"
+                  val id = ++task
                   worker.execute {
                       val result = runCatching {
                           login = target
@@ -452,6 +456,7 @@ jobs:
                           start to ftp.list(start)
                       }
                       ui {
+                          if (id != task) return@ui
                           busy = false
                           result.onSuccess { (start, list) ->
                               startDir = start
@@ -470,7 +475,8 @@ jobs:
                   status = root.label("", 13f, MUTED)
                   bar = root.progressBar()
                   val buttons = LinearLayout(this)
-                  buttons.button("Disconnect") { disconnect(); showForm() }
+                  buttons.button("Close") { finish() }
+                  buttons.button("Disconnect") { cancel(); disconnect(); showForm() }
                   root.addView(buttons)
                   val (view, adapter) = root.list()
                   rows = adapter
@@ -514,12 +520,13 @@ jobs:
               }
 
               /** Runs on the worker thread. The phone may drop an idle connection, so reconnect once. */
-              private fun <T> withClient(action: (FtpClient) -> T): T {
+              private fun <T> withClient(id: Int, action: (FtpClient) -> T): T {
                   val current = client ?: error("Not connected")
                   return try {
                       action(current)
                   } catch (e: Exception) {
                       current.close()
+                      if (id != task) throw e // cancelled by the user: do not start again
                       val fresh = (login ?: throw e).connect()
                       client = fresh
                       action(fresh)
@@ -530,9 +537,11 @@ jobs:
                   if (busy) return
                   busy = true
                   status.text = "Loading…"
+                  val id = ++task
                   worker.execute {
-                      val result = runCatching { withClient { it.list(path) } }
+                      val result = runCatching { withClient(id) { it.list(path) } }
                       ui {
+                          if (id != task) return@ui
                           busy = false
                           result.onSuccess { fill(path, it) }.onFailure { lost(it) }
                       }
@@ -542,6 +551,8 @@ jobs:
               private fun download(path: String, file: RemoteFile) {
                   if (busy) return
                   busy = true
+                  downloading = true
+                  val id = ++task
                   status.text = "Downloading ${file.name}…"
                   bar.progress = 0
                   val folder = downloads()
@@ -549,7 +560,7 @@ jobs:
                       var shown = -1
                       val result = runCatching {
                           check(file.size <= folder.usableSpace) { "Not enough space" }
-                          withClient { ftp ->
+                          withClient(id) { ftp ->
                               ftp.download(path, file, folder) { fraction ->
                                   val value = (fraction * 1000).toInt()
                                   if (value != shown) {
@@ -560,7 +571,10 @@ jobs:
                           }
                       }
                       ui {
+                          if (id != task) return@ui
                           busy = false
+                          downloading = false
+                          bar.progress = 0
                           result.onSuccess { status.text = "Saved to Download: ${it.name}" }.onFailure { lost(it) }
                       }
                   }
@@ -577,17 +591,37 @@ jobs:
                   client = null
               }
 
+              /** Stops whatever is running. The next action reconnects by itself. */
+              private fun cancel() {
+                  task++
+                  busy = false
+                  downloading = false
+                  client?.close()
+              }
+
               @Deprecated("Deprecated in Java")
               override fun onBackPressed() {
                   when {
                       rows == null -> finish()
-                      dir.trimEnd('/') == startDir.trimEnd('/') -> { disconnect(); showForm() }
+                      downloading -> confirm("Stop the download?", "The file will not be saved.") {
+                          if (downloading) {
+                              cancel()
+                              bar.progress = 0
+                              status.text = "Download stopped"
+                          }
+                      }
+                      busy -> {
+                          cancel()
+                          status.text = dir
+                      }
+                      dir.trimEnd('/') == startDir.trimEnd('/') -> finish() // back to the main screen
                       else -> open(dir.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" })
                   }
               }
 
               override fun onDestroy() {
                   super.onDestroy()
+                  task++
                   disconnect()
                   worker.shutdown()
               }
@@ -635,6 +669,7 @@ jobs:
           class FtpClient(host: String, port: Int, user: String, password: String) : Closeable {
               private val control = Socket()
               private val input: InputStream
+              @Volatile private var transfer: Socket? = null
 
               init {
                   try {
@@ -695,6 +730,7 @@ jobs:
                   // Connect to the same host as the control connection; some servers report a wrong address.
                   socket.connect(InetSocketAddress(control.inetAddress, numbers[4] * 256 + numbers[5]), 8000)
                   socket.soTimeout = 30_000
+                  transfer = socket
                   return socket
               }
 
@@ -760,8 +796,18 @@ jobs:
                               }
                           }
                       }
-                      expect(reply(), 226, 250)
-                      check(file.size < 0 || received == file.size) { "Incomplete download" }
+                      if (file.size >= 0 && received == file.size) {
+                          // Every byte arrived. Some phones drop the idle control connection during a long
+                          // download, so a missing final reply is not a failure.
+                          try {
+                              expect(reply(), 226, 250)
+                          } catch (e: Exception) {
+                              control.close()
+                          }
+                      } else {
+                          expect(reply(), 226, 250)
+                          check(file.size < 0) { "Incomplete download" }
+                      }
                       val target = freeName(folder, name)
                       check(part.renameTo(target))
                       return target
@@ -770,7 +816,9 @@ jobs:
                   }
               }
 
+              /** Safe to call from another thread to stop a running transfer. */
               override fun close() {
+                  transfer?.close()
                   control.close()
               }
           }
